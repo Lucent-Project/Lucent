@@ -42,43 +42,51 @@ actual object DataKeys {
         }
     }
 
+    private fun readPrimaryKey(appContext: PlatformContext, fileName: String): ByteArray? {
+        val file = File(keyDir(appContext), fileName)
+        if (!file.exists()) return null
+        val stored = try { file.readText() } catch (t: Throwable) { "" }
+        return decodeKey(LocalSecrets.decrypt(stored))
+    }
+
     private fun getOrCreate(context: PlatformContext, fileName: String): ByteArray {
         val appContext = context.applicationContext
         val file = File(keyDir(appContext), fileName)
         val recoveryFile = File(keyDir(appContext), fileName + RECOVERY_SUFFIX)
 
         if (file.exists() || recoveryFile.exists()) {
-            val primaryBytes = if (file.exists()) {
-                val stored = try { file.readText() } catch (t: Throwable) { "" }
-                decodeKey(LocalSecrets.decrypt(stored))
-            } else null
+            val primaryBytes = readPrimaryKey(appContext, fileName)
 
             if (primaryBytes != null) {
-                val recoveryStale = !recoveryFile.exists() || run {
-                    val existing = try { recoveryFile.readText() } catch (t: Throwable) { "" }
-                    !RecoverableSecret.canDecrypt(appContext, existing)
+                if (recoveryFile.exists()) {
+                    val existing = try { recoveryFile.readText() } catch (_: Throwable) { "" }
+                    if (!UserKeyRecovery.isUserWrapped(existing)) {
+                        recoveryFile.delete()
+                    }
                 }
-                if (recoveryStale) writeRecoveryCopy(appContext, recoveryFile, primaryBytes)
                 return primaryBytes
             }
 
-            val recoveryBytes = if (recoveryFile.exists()) {
-                val storedRecovery = try { recoveryFile.readText() } catch (t: Throwable) { "" }
-                decodeKey(RecoverableSecret.decrypt(appContext, storedRecovery))
-            } else null
+            val storedRecovery = if (recoveryFile.exists()) {
+                try { recoveryFile.readText() } catch (_: Throwable) { "" }
+            } else ""
 
-            if (recoveryBytes != null) {
-                val rewrapped = LocalSecrets.encrypt(
-                    android.util.Base64.encodeToString(recoveryBytes, android.util.Base64.NO_WRAP)
-                )
-                if (rewrapped.isNotEmpty()) atomicWrite(file, rewrapped)
-                return recoveryBytes
+            if (storedRecovery.isNotEmpty() && !UserKeyRecovery.isUserWrapped(storedRecovery)) {
+                val legacyBytes = decodeKey(RecoverableSecret.decrypt(appContext, storedRecovery))
+                if (legacyBytes != null) {
+                    val rewrapped = LocalSecrets.encrypt(
+                        android.util.Base64.encodeToString(legacyBytes, android.util.Base64.NO_WRAP)
+                    )
+                    if (rewrapped.isNotEmpty() && atomicWrite(file, rewrapped)) {
+                        recoveryFile.delete()
+                    }
+                    return legacyBytes
+                }
             }
 
             throw IllegalStateException(
-                "The encryption key in $fileName could not be read by either the Keystore or the " +
-                    "recovery path. Data protected by it cannot be decrypted on this device; " +
-                    "restore from a backup."
+                "The encryption key in $fileName could not be read by the Keystore. " +
+                    "Unlock with your App Lock password to recover it, or restore from a .lcb backup."
             )
         }
 
@@ -87,14 +95,7 @@ actual object DataKeys {
         if (!atomicWrite(file, LocalSecrets.encrypt(freshBase64))) {
             throw IllegalStateException("Could not store the encryption key")
         }
-        writeRecoveryCopy(appContext, recoveryFile, fresh)
         return fresh
-    }
-
-    private fun writeRecoveryCopy(context: PlatformContext, recoveryFile: File, keyBytes: ByteArray) {
-        val base64 = android.util.Base64.encodeToString(keyBytes, android.util.Base64.NO_WRAP)
-        val wrapped = RecoverableSecret.encrypt(context, base64)
-        if (wrapped.isNotEmpty()) atomicWrite(recoveryFile, wrapped)
     }
 
     actual fun attachmentKey(context: PlatformContext): ByteArray {
@@ -121,6 +122,70 @@ actual object DataKeys {
 
     actual fun hasDatabaseKey(context: PlatformContext): Boolean =
         File(keyDir(context.applicationContext), DATABASE_KEY_FILE).exists()
+
+    actual fun bindRecoveryPassphrase(context: PlatformContext, passphrase: String) {
+        if (passphrase.isEmpty()) return
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            for (fileName in listOf(DATABASE_KEY_FILE, ATTACHMENT_KEY_FILE)) {
+                val keyBytes = runCatching {
+                    val file = File(keyDir(appContext), fileName)
+                    if (file.exists()) readPrimaryKey(appContext, fileName) else getOrCreate(appContext, fileName)
+                }.getOrNull() ?: continue
+                val wrapped = UserKeyRecovery.wrap(passphrase, keyBytes)
+                if (wrapped.isNotEmpty()) {
+                    val recoveryFile = File(keyDir(appContext), fileName + RECOVERY_SUFFIX)
+                    atomicWrite(recoveryFile, wrapped)
+                }
+            }
+        }
+    }
+
+    actual fun clearRecoveryPassphrase(context: PlatformContext) {
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            for (fileName in listOf(DATABASE_KEY_FILE, ATTACHMENT_KEY_FILE)) {
+                File(keyDir(appContext), fileName + RECOVERY_SUFFIX).delete()
+            }
+        }
+    }
+
+    actual fun recoverWithPassphrase(context: PlatformContext, passphrase: String): Boolean {
+        if (passphrase.isEmpty()) return false
+        val appContext = context.applicationContext
+        var recoveredAny = false
+        synchronized(lock) {
+            for (fileName in listOf(DATABASE_KEY_FILE, ATTACHMENT_KEY_FILE)) {
+                val file = File(keyDir(appContext), fileName)
+                val recoveryFile = File(keyDir(appContext), fileName + RECOVERY_SUFFIX)
+                val primaryBytes = readPrimaryKey(appContext, fileName)
+                if (primaryBytes != null) {
+                    val existing = if (recoveryFile.exists()) {
+                        try { recoveryFile.readText() } catch (_: Throwable) { "" }
+                    } else ""
+                    if (!UserKeyRecovery.isUserWrapped(existing)) {
+                        val wrapped = UserKeyRecovery.wrap(passphrase, primaryBytes)
+                        if (wrapped.isNotEmpty()) atomicWrite(recoveryFile, wrapped)
+                    }
+                    continue
+                }
+                if (!recoveryFile.exists()) continue
+                val stored = try { recoveryFile.readText() } catch (_: Throwable) { "" }
+                val unwrapped = UserKeyRecovery.unwrap(passphrase, stored) ?: continue
+                val b64 = android.util.Base64.encodeToString(unwrapped, android.util.Base64.NO_WRAP)
+                val rewrapped = LocalSecrets.encrypt(b64)
+                if (rewrapped.isNotEmpty() && atomicWrite(file, rewrapped)) {
+                    if (fileName == ATTACHMENT_KEY_FILE) attachmentKey = unwrapped
+                    if (fileName == DATABASE_KEY_FILE) {
+                        val hex = unwrapped.joinToString("") { "%02x".format(it) }
+                        databaseKeyHex = "x'$hex'"
+                    }
+                    recoveredAny = true
+                }
+            }
+        }
+        return recoveredAny
+    }
 
     actual fun resetCacheForTesting() {
         synchronized(lock) {

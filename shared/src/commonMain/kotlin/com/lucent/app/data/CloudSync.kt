@@ -1,14 +1,46 @@
 package com.lucent.app.data
 
+import com.lucent.app.network.SharedHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import okio.FileSystem
 import okio.IOException
+import okio.Path
+import okio.buffer
 
+object CloudPasswordCodec {
+
+    private val LOCAL_PREFIXES = listOf("k1:", "p1:", "v1:", "d1:")
+
+    fun encodeLocal(password: String): String =
+        if (password.isEmpty()) "" else LocalSecrets.encrypt(password)
+
+    fun decodeLocal(stored: String): String {
+        if (stored.isEmpty()) return ""
+        if (LOCAL_PREFIXES.any { stored.startsWith(it) }) {
+            return runCatching { LocalSecrets.decrypt(stored) }.getOrDefault("")
+        }
+        return runCatching { CryptoUtil.decrypt(stored) }.getOrDefault("")
+    }
+
+    fun encodeForBackup(stored: String): String {
+        val plain = decodeLocal(stored)
+        if (plain.isEmpty()) return ""
+        return "p1:" + CryptoUtil.encrypt(plain)
+    }
+
+    fun decodeFromBackup(value: String): String {
+        val plain = decodeLocal(value)
+        return encodeLocal(plain)
+    }
+}
 
 object CloudSync {
 
@@ -26,11 +58,19 @@ object CloudSync {
         val folder: String
     )
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(java.time.Duration.ofSeconds(15))
-        .readTimeout(java.time.Duration.ofSeconds(60))
-        .writeTimeout(java.time.Duration.ofSeconds(60))
-        .build()
+    private val client by lazy {
+        SharedHttp.client(connectSeconds = 15L, readSeconds = 120L, writeSeconds = 120L)
+    }
+
+    private val octetStream = "application/octet-stream".toMediaType()
+
+    private class FileRequestBody(private val path: Path, private val type: MediaType) : RequestBody() {
+        override fun contentType(): MediaType = type
+        override fun contentLength(): Long = FileSystem.SYSTEM.metadataOrNull(path)?.size ?: -1L
+        override fun writeTo(sink: BufferedSink) {
+            FileSystem.SYSTEM.source(path).use { source -> sink.writeAll(source) }
+        }
+    }
 
     fun folderUrl(config: Config, extra: String = ""): String {
         var base = config.url.trim()
@@ -78,13 +118,20 @@ object CloudSync {
         }
     }
 
-    suspend fun upload(config: Config, name: String, bytes: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun upload(config: Config, name: String, bytes: ByteArray): Result<Unit> =
+        put(config, name, bytes.toRequestBody(octetStream))
+
+    suspend fun uploadFile(config: Config, name: String, file: Path): Result<Unit> =
+        put(config, name, FileRequestBody(file, octetStream))
+
+    private suspend fun put(config: Config, name: String, body: RequestBody): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             ensureFolder(config).getOrThrow()
             val req = request(config, folderUrl(config, name), "PUT")
-                .put(bytes.toRequestBody("application/octet-stream".toMediaType()))
+                .put(body)
                 .build()
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 401) throw IOException("Authentication failed (401)")
                 if (resp.code !in 200..299) throw IOException("Upload failed (HTTP ${resp.code})")
             }
         }
@@ -114,6 +161,19 @@ object CloudSync {
                 if (resp.code == 401) throw IOException("Authentication failed (401)")
                 if (resp.code !in 200..299) throw IOException("Download failed (HTTP ${resp.code})")
                 resp.body?.bytes() ?: throw IOException("Empty response")
+            }
+        }
+    }
+
+    suspend fun downloadToPath(config: Config, name: String, target: Path): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = request(config, folderUrl(config, name), "GET").build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 401) throw IOException("Authentication failed (401)")
+                if (resp.code !in 200..299) throw IOException("Download failed (HTTP ${resp.code})")
+                val body = resp.body ?: throw IOException("Empty response")
+                target.parent?.let { FileSystem.SYSTEM.createDirectories(it) }
+                FileSystem.SYSTEM.sink(target).buffer().use { sink -> sink.writeAll(body.source()) }
             }
         }
     }

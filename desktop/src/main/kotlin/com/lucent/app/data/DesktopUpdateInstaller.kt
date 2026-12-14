@@ -9,10 +9,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.OkHttpClient
+import com.lucent.app.network.SharedHttp
 import okhttp3.Request
 import java.io.File
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
 class DesktopUpdateInstaller : AutoUpdate.Installer {
@@ -178,11 +177,11 @@ class DesktopUpdateInstaller : AutoUpdate.Installer {
     }
 
     private suspend fun fetch(url: String, target: File): Boolean = withContext(Dispatchers.IO) {
-        val client = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(180, TimeUnit.SECONDS)
-            .callTimeout(DOWNLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .build()
+        val client = SharedHttp.client(
+            connectSeconds = 20L,
+            readSeconds = 180L,
+            callSeconds = DOWNLOAD_TIMEOUT_MS / 1000L
+        )
         val request = Request.Builder().url(url).header("User-Agent", "Lucent").build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {

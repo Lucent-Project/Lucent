@@ -19,7 +19,9 @@ def first(pattern, text):
 def main():
     app = first(r'^val MARKETING_VERSION = "([^"]+)"', read("app/build.gradle.kts"))
     desktop = first(r'packageVersion = "([^"]+)"', read("desktop/build.gradle.kts"))
-    shared = first(r'const val VERSION = "([^"]+)"', read("shared/src/commonMain/kotlin/com/lucent/app/LucentBuild.kt"))
+    shared_text = read("shared/src/commonMain/kotlin/com/lucent/app/LucentBuild.kt")
+    shared = first(r'const val VERSION = "([^"]+)"', shared_text)
+    build_number = first(r'const val BUILD_NUMBER = "([^"]+)"', shared_text)
 
     found = {
         "app/build.gradle.kts MARKETING_VERSION": app,
@@ -41,7 +43,12 @@ def main():
         print(f"::error::Version '{version}' is not in x.y.z form")
         return 1
 
-    print(f"All three agree on {version}")
+    expected_build_number = version.replace(".", "")
+    if build_number != expected_build_number:
+        print(f"::error::LucentBuild.BUILD_NUMBER is '{build_number}', expected '{expected_build_number}'")
+        return 1
+
+    print(f"All three agree on {version} (BUILD_NUMBER={build_number})")
     return 0
 
 

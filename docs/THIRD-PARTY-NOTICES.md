@@ -18,7 +18,8 @@ The following components are licensed under the Apache License, Version 2.0. A f
 - **Haze** — © 2023–2024 Chris Banes and the Haze project contributors — https://github.com/chrisbanes/haze
 - **OkHttp** — © Square, Inc. — https://github.com/square/okhttp
 - **Apache PDFBox** — © The Apache Software Foundation — https://pdfbox.apache.org/
-- **SQLite JDBC (sqlite-jdbc)** — © Taro L. Saito, David Crawshaw, and contributors — https://github.com/xerial/sqlite-jdbc
+- **SQLite JDBC (`io.github.willena:sqlite-jdbc`)** — © Willena, Taro L. Saito, David Crawshaw, and contributors — https://github.com/Willena/sqlite-jdbc-crypt
+- **KleidiAI** (optional ARM64 micro-kernels via llama.cpp) — © Arm Limited — https://gitlab.arm.com/kleidi/kleidiai
 
 You may obtain a copy of the Apache License, Version 2.0 at: https://www.apache.org/licenses/LICENSE-2.0
 

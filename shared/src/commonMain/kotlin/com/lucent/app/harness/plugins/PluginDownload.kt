@@ -1,7 +1,9 @@
 package com.lucent.app.harness.plugins
 
+import com.lucent.app.LucentBuild
 import com.lucent.app.harness.PluginOutcome
 import com.lucent.app.harness.Workspace
+import com.lucent.app.network.SharedHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -22,21 +24,11 @@ object PluginDownload {
     private const val PROBE_BYTES = 262144
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(java.time.Duration.ofSeconds(20))
-            .readTimeout(java.time.Duration.ofSeconds(60))
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+        SharedHttp.client(connectSeconds = 20L, readSeconds = 60L, followRedirects = true)
     }
 
     private val slowClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(java.time.Duration.ofSeconds(20))
-            .readTimeout(java.time.Duration.ofMinutes(30))
-            .writeTimeout(java.time.Duration.ofSeconds(60))
-            .followRedirects(true)
-            .build()
+        SharedHttp.client(connectSeconds = 20L, readSeconds = 30L * 60L, writeSeconds = 60L, followRedirects = true)
     }
 
     suspend fun probe(source: PluginSource, timeoutSeconds: Int = 8): Long = withContext(Dispatchers.IO) {
@@ -45,7 +37,7 @@ object PluginDownload {
             val request = Request.Builder()
                 .url(source.url)
                 .header("Range", "bytes=0-$PROBE_BYTES")
-                .header("User-Agent", "Lucent/3.1.3")
+                .header("User-Agent", "Lucent/${LucentBuild.VERSION}")
                 .build()
             val started = System.currentTimeMillis()
             client.newCall(request).execute().use { response ->

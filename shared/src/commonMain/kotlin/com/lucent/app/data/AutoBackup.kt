@@ -57,12 +57,19 @@ object AutoBackup {
         if (state.lastRunAt <= 0L) 0L
         else state.lastRunAt + state.intervalHours.coerceAtLeast(MIN_INTERVAL_HOURS) * 3_600_000L
 
-    fun isDue(state: State, now: Long = System.currentTimeMillis()): Boolean =
+    fun isDue(state: State, now: Long = kotlin.time.Clock.System.now().toEpochMilliseconds()): Boolean =
         state.runnable && now >= nextDueAt(state)
 
     fun fileNameFor(timestamp: Long): String {
-        val fmt = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
-        return "$FILE_PREFIX${fmt.format(java.util.Date(timestamp))}$FILE_SUFFIX"
+        val dt = kotlinx.datetime.Instant.fromEpochMilliseconds(timestamp)
+            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+        val stamp = "${dt.year.toString().padStart(4, '0')}" +
+            "${dt.monthNumber.toString().padStart(2, '0')}" +
+            "${dt.dayOfMonth.toString().padStart(2, '0')}-" +
+            "${dt.hour.toString().padStart(2, '0')}" +
+            "${dt.minute.toString().padStart(2, '0')}" +
+            "${dt.second.toString().padStart(2, '0')}"
+        return "$FILE_PREFIX$stamp$FILE_SUFFIX"
     }
 
     fun isOurs(name: String): Boolean = name.startsWith(FILE_PREFIX) && name.endsWith(FILE_SUFFIX)

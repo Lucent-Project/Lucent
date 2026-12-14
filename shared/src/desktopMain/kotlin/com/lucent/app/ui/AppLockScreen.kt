@@ -165,9 +165,13 @@ actual fun LockScreen(paletteColors: List<Color>, backdropColor: Color, backgrou
                                         return@launch
                                     }
                                     if (AppLock.verifyPassword(credentials, password)) {
+                                        val unlockedPw = password
                                         password = ""
                                         error = ""
                                         errorClearsAt = 0L
+                                        com.lucent.app.AppScope.io.launch {
+                                            runCatching { com.lucent.app.data.DataKeys.recoverWithPassphrase(context, unlockedPw) }
+                                        }
                                         repo.setPasswordAttemptState(
                                             com.lucent.app.data.PasswordAttempts.registerSuccess().toJson())
                                         AppLockController.unlock()
@@ -330,7 +334,11 @@ actual fun LockScreen(paletteColors: List<Color>, backdropColor: Color, backgrou
                                     error = com.lucent.app.i18n.S.lockCouldntUpdate
                                     return@Button
                                 }
+                                val updatedPw = newPassword
                                 scope.launch { repo.setAppLockCredentials(updated) }
+                                com.lucent.app.AppScope.io.launch {
+                                    runCatching { com.lucent.app.data.DataKeys.bindRecoveryPassphrase(context, updatedPw) }
+                                }
                                 newPassword = ""
                                 confirmPassword = ""
                                 password = ""

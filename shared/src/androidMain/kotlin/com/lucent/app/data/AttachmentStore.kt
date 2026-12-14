@@ -65,18 +65,21 @@ actual object AttachmentStore {
         null
     }
 
-    actual fun openInputStream(context: PlatformContext, id: String): PlatformInputStream? = try {
+    actual fun openSource(context: PlatformContext, id: String): okio.Source? = try {
         val file = File(fileFor(context, id).absolutePath)
-        if (!file.exists()) {
-            null
-        } else if (FileCrypto.isEncrypted(okio.FileSystem.SYSTEM, (file.absolutePath).toPath())) {
-            FileCrypto.decryptingSource(okio.FileSystem.SYSTEM.source(file.absolutePath.toPath()), DataKeys.attachmentKey(context)).buffer().inputStream()
-        } else {
-            file.inputStream()
+        val path = file.absolutePath.toPath()
+        when {
+            !file.exists() -> null
+            FileCrypto.isEncrypted(FileSystem.SYSTEM, path) ->
+                FileCrypto.decryptingSource(FileSystem.SYSTEM.source(path), DataKeys.attachmentKey(context))
+            else -> FileSystem.SYSTEM.source(path)
         }
-    } catch (t: Throwable) {
+    } catch (_: Throwable) {
         null
     }
+
+    actual fun openInputStream(context: PlatformContext, id: String): PlatformInputStream? =
+        openSource(context, id)?.buffer()?.inputStream()
 
     actual fun readBytes(context: PlatformContext, id: String, maxBytes: Long): ByteArray? {
         if (sizeOf(context, id) > maxBytes) return null

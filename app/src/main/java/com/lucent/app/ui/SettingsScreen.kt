@@ -235,6 +235,9 @@ fun SettingsScreen(active: Boolean = true) {
                 gateWiping = false
                 return@launch
             }
+            AppScope.io.launch {
+                com.lucent.app.data.DataKeys.clearRecoveryPassphrase(context.applicationContext)
+            }
             repo.setAppLock(enabled = false, credentialsJson = "")
             repo.setPasswordAttemptState(com.lucent.app.data.PasswordAttempts.registerSuccess().toJson())
             AppLockController.enabled = false
@@ -268,28 +271,17 @@ fun SettingsScreen(active: Boolean = true) {
 
     @Composable
     fun SettingsGateFeedback() {
-        if (selfDestructOn && !gateLockedOut && !gateWiping &&
-            com.lucent.app.data.PasswordAttempts.failuresBeforeSelfDestruct(
-                gateAttempt, selfDestructThreshold
-            ) in 1..5
-        ) {
-            Text(S.selfDestructNear, color = Color(0xFFFFB74D), fontSize = 12.sp)
-            Spacer(modifier = Modifier.height(4.dp))
-        }
-        if (gateLockedOut) {
-            Text(
-                S.lockTryAgainIn(com.lucent.app.data.PasswordAttempts.formatRemaining(gateLockedMs)),
-                color = Color(0xFFFF8A80),
-                fontSize = 13.sp
-            )
-        } else if (gateFailedOnce) {
-            val left = com.lucent.app.data.PasswordAttempts.attemptsRemaining(
-                gateAttempt, pwFirstRound, pwLaterRound
-            )
-            if (left > 0) {
-                Text(S.lockAttemptsLeft(left), color = Color(0xFFFFB74D), fontSize = 13.sp)
-            }
-        }
+        com.lucent.app.ui.settings.SharedSettingsGateFeedback(
+            selfDestructOn = selfDestructOn,
+            gateLockedOut = gateLockedOut,
+            gateWiping = gateWiping,
+            gateAttempt = gateAttempt,
+            selfDestructThreshold = selfDestructThreshold,
+            gateLockedMs = gateLockedMs,
+            gateFailedOnce = gateFailedOnce,
+            pwFirstRound = pwFirstRound,
+            pwLaterRound = pwLaterRound
+        )
     }
 
     var showBlackoutWarning by remember { mutableStateOf(false) }
@@ -1602,8 +1594,12 @@ fun SettingsScreen(active: Boolean = true) {
     }
 
     fun applyAppLock() {
-        val creds = AppLock.createCredentials(lockPw, lockQuestion, lockAnswer)
+        val passphrase = lockPw
+        val creds = AppLock.createCredentials(passphrase, lockQuestion, lockAnswer)
         scope.launch { repo.setAppLock(true, creds) }
+        AppScope.io.launch {
+            com.lucent.app.data.DataKeys.bindRecoveryPassphrase(context.applicationContext, passphrase)
+        }
         SettingsCache.appLockEnabled = true
         AppLockController.enabled = true
         lockPw = ""; lockPwConfirm = ""; lockQuestion = ""; lockAnswer = ""
@@ -1612,318 +1608,154 @@ fun SettingsScreen(active: Boolean = true) {
         LucentToast.show(context, S.appLockOnToast)
     }
 
-    @Composable
-    @NonRestartableComposable
-    fun AppLockSetupDialog() {
-        LucentGlassAlertDialog(
-            onDismissRequest = { showAppLockSetup = false },
-            title = { Text(S.appLockSetupTitle) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(S.appLockSetupBody, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = lockPw,
-                        onValueChange = { lockPw  = com.lucent.app.collapseExcessBlankLines(it); lockSetupError = ""  },
-                        label = { Text(S.lockPassword) },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = lockPwConfirm,
-                        onValueChange = { lockPwConfirm  = com.lucent.app.collapseExcessBlankLines(it); lockSetupError = ""  },
-                        label = { Text(S.fieldConfirmPassword) },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = lockQuestion,
-                        onValueChange = { lockQuestion  = com.lucent.app.collapseExcessBlankLines(it); lockSetupError = ""  },
-                        label = { Text(S.fieldSecurityQuestionOptional) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = lockAnswer,
-                        onValueChange = { lockAnswer  = com.lucent.app.collapseExcessBlankLines(it); lockSetupError = ""  },
-                        label = { Text(S.fieldAnswerOptional) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (lockSetupError.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(lockSetupError, color = Color(0xFFFF8A80), fontSize = 13.sp)
-                    }
+    if (showAppLockSetup) {
+        com.lucent.app.ui.settings.SharedAppLockSetupDialog(
+            lockPw = lockPw,
+            onLockPwChange = { lockPw = it },
+            lockPwConfirm = lockPwConfirm,
+            onLockPwConfirmChange = { lockPwConfirm = it },
+            lockQuestion = lockQuestion,
+            onLockQuestionChange = { lockQuestion = it },
+            lockAnswer = lockAnswer,
+            onLockAnswerChange = { lockAnswer = it },
+            lockSetupError = lockSetupError,
+            onLockSetupErrorChange = { lockSetupError = it },
+            onRequireNoRecoveryWarning = { showNoRecoveryWarning = true },
+            onApply = { applyAppLock() },
+            onDismiss = {
+                lockPw = ""; lockPwConfirm = ""; lockQuestion = ""; lockAnswer = ""; lockSetupError = ""
+                showAppLockSetup = false
+            }
+        )
+    }
+
+    if (showAppLockDisable) {
+        com.lucent.app.ui.settings.SharedAppLockDisableDialog(
+            disablePw = disablePw,
+            onDisablePwChange = { disablePw = it },
+            disableError = disableError,
+            onDisableErrorChange = { disableError = it },
+            appLockCreds = appLockCreds,
+            gateLockedOut = gateLockedOut,
+            gateWiping = gateWiping,
+            gateFeedback = { SettingsGateFeedback() },
+            onVerified = {
+                settingsGateSuccess()
+                scope.launch { repo.setAppLock(false, "") }
+                AppScope.io.launch {
+                    com.lucent.app.data.DataKeys.clearRecoveryPassphrase(context.applicationContext)
+                }
+                SettingsCache.appLockEnabled = false
+                AppLockController.enabled = false
+                AppLockController.unlock()
+                disablePw = ""; disableError = ""
+                showAppLockDisable = false
+                LucentToast.show(context, S.appLockOffToast)
+            },
+            onFailed = { chargeSettingsGate() },
+            onDismiss = {
+                disablePw = ""; disableError = ""
+                showAppLockDisable = false
+            }
+        )
+    }
+
+    if (showNoRecoveryWarning) {
+        com.lucent.app.ui.settings.SharedNoRecoveryWarningDialog(
+            onConfirm = {
+                showNoRecoveryWarning = false
+                applyAppLock()
+            },
+            onDismiss = { showNoRecoveryWarning = false }
+        )
+    }
+
+    if (showShareWarning) {
+        com.lucent.app.ui.settings.SharedSimpleConfirmDialog(
+            title = S.shareWarnTitle,
+            body = S.shareWarnBody,
+            confirmLabel = S.turnOn,
+            onConfirm = {
+                scope.launch {
+                    repo.setSystemIntegrationEnabled(true)
+                    SettingsCache.systemIntegrationEnabled = true
+                }
+                ShareIntegration.setEnabled(context, true)
+                showShareWarning = false
+                LucentToast.show(context, S.systemIntegrationOnToast)
+            },
+            onDismiss = { showShareWarning = false }
+        )
+    }
+
+    if (showBlackoutWarning) {
+        com.lucent.app.ui.settings.SharedBlackoutWarningDialog(
+            appLockOn = appLockOn,
+            onRequireAppLock = {
+                lockPw = ""; lockPwConfirm = ""; lockQuestion = ""; lockAnswer = ""
+                lockSetupError = ""
+                showAppLockSetup = true
+            },
+            onEnableBlackout = {
+                scope.launch {
+                    repo.setBlackoutEnabled(true)
+                    SettingsCache.blackoutEnabled = true
+                    com.lucent.app.data.BlackoutMode.hydrate(true)
+                    ShareIntegration.setEnabled(context, false)
                 }
             },
-            confirmButton = {
-                Button(onClick = {
-                    when {
-                        lockPw.length < 4 -> lockSetupError = S.lockErrTooShort
-                        lockPw != lockPwConfirm -> lockSetupError = S.lockErrMismatch
-                        lockQuestion.isNotBlank() && lockAnswer.isBlank() ->
-                            lockSetupError = S.lockErrNeedAnswer
-                        lockAnswer.isNotBlank() && lockQuestion.isBlank() ->
-                            lockSetupError = S.lockErrNeedQuestion
-                        lockQuestion.isBlank() && lockAnswer.isBlank() -> showNoRecoveryWarning = true
-                        else -> applyAppLock()
-                    }
-                }) { Text(S.turnOn) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    lockPw = ""; lockPwConfirm = ""; lockQuestion = ""; lockAnswer = ""
-                    showAppLockSetup = false
-                }) { Text(S.actionCancel) }
-            }
+            onDismiss = { showBlackoutWarning = false }
         )
     }
-    if (showAppLockSetup) { AppLockSetupDialog() }
 
-    @Composable
-    @NonRestartableComposable
-    fun AppLockDisableDialog() {
-        LucentGlassAlertDialog(
-            onDismissRequest = { showAppLockDisable = false },
-            title = { Text(S.appLockDisableTitle) },
-            text = {
-                Column {
-                    Text(S.appLockDisableBody, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = disablePw,
-                        onValueChange = { disablePw  = com.lucent.app.collapseExcessBlankLines(it); disableError = ""  },
-                        label = { Text(S.lockPassword) },
-                        singleLine = true,
-                        isError = disableError.isNotEmpty(),
-                        enabled = !gateLockedOut && !gateWiping,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (disableError.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(disableError, color = Color(0xFFFF8A80), fontSize = 13.sp)
-                    }
-                    SettingsGateFeedback()
+    if (showCrashShieldInfo) {
+        com.lucent.app.ui.settings.SharedCrashShieldInfoDialog(
+            onEnable = {
+                showCrashShieldInfo = false
+                scope.launch {
+                    repo.setCrashShieldEnabled(true)
+                    SettingsCache.crashShieldEnabled = true
+                    SettingsCache.startupLoggingEnabled = true
+                    StartupLog.setEnabled(true)
+                    StartupLog.event(context, "crash shield: enabled from Settings")
                 }
             },
-            confirmButton = {
-                Button(
-                    enabled = disablePw.isNotEmpty() && appLockCreds.isNotEmpty() && !gateLockedOut && !gateWiping,
-                    onClick = {
-                        if (AppLock.verifyPassword(appLockCreds, disablePw)) {
-                            settingsGateSuccess()
-                            scope.launch { repo.setAppLock(false, "") }
-                            AppLockController.enabled = false
-                            AppLockController.unlock()
-                            disablePw = ""; disableError = ""
-                            showAppLockDisable = false
-                            LucentToast.show(context, S.appLockOffToast)
-                        } else {
-                            disableError = ""
-                            chargeSettingsGate()
-                        }
-                    }
-                ) { Text(S.turnOff) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    disablePw = ""; disableError = ""
-                    showAppLockDisable = false
-                }) { Text(S.actionCancel) }
-            }
+            onDismiss = { showCrashShieldInfo = false }
         )
     }
-    if (showAppLockDisable) { AppLockDisableDialog() }
 
-    @Composable
-    @NonRestartableComposable
-    fun NoRecoveryWarningDialog() {
-        LucentGlassAlertDialog(
-            onDismissRequest = { showNoRecoveryWarning = false },
-            title = { Text(S.noRecoveryTitle) },
-            text = { Text(S.noRecoveryBody) },
-            confirmButton = {
-                Button(onClick = {
-                    showNoRecoveryWarning = false
-                    applyAppLock()
-                }) { Text(S.turnOnAnyway) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNoRecoveryWarning = false }) { Text(S.addAQuestion) }
-            }
-        )
-    }
-    if (showNoRecoveryWarning) { NoRecoveryWarningDialog() }
-
-    @Composable
-    @NonRestartableComposable
-    fun ShareWarningDialog() {
-        LucentGlassAlertDialog(
-            onDismissRequest = { showShareWarning = false },
-            title = { Text(S.shareWarnTitle) },
-            text = { Text(S.shareWarnBody) },
-            confirmButton = {
-                Button(onClick = {
-                    scope.launch {
-                        repo.setSystemIntegrationEnabled(true)
-                        SettingsCache.systemIntegrationEnabled = true
-                    }
-                    ShareIntegration.setEnabled(context, true)
-                    showShareWarning = false
-                    LucentToast.show(context, S.systemIntegrationOnToast)
-                }) { Text(S.turnOn) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showShareWarning = false }) { Text(S.actionCancel) }
-            }
-        )
-    }
-    if (showShareWarning) { ShareWarningDialog() }
-
-
-    @Composable
-    @NonRestartableComposable
-    fun BlackoutWarningDialog() {
-        LucentGlassAlertDialog(
-            onDismissRequest = { showBlackoutWarning = false },
-            title = { Text(S.blackoutWarnTitle) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(S.blackoutWarnBody)
-                    if (!appLockOn) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(S.blackoutNeedsPassword, fontWeight = FontWeight.SemiBold)
-                    }
+    if (showOpenLinksWarning) {
+        com.lucent.app.ui.settings.SharedOpenLinksWarningDialog(
+            onEnable = {
+                showOpenLinksWarning = false
+                scope.launch {
+                    repo.setOpenLinksExternally(true)
+                    SettingsCache.openLinksExternally = true
                 }
             },
-            confirmButton = {
-                Button(onClick = {
-                    showBlackoutWarning = false
-                    if (!appLockOn) {
-                        lockPw = ""; lockPwConfirm = ""; lockQuestion = ""; lockAnswer = ""
-                        lockSetupError = ""
-                        showAppLockSetup = true
-                    } else {
-                        scope.launch {
-                            repo.setBlackoutEnabled(true)
-                            SettingsCache.blackoutEnabled = true
-                            com.lucent.app.data.BlackoutMode.hydrate(true)
-                            ShareIntegration.setEnabled(context, false)
-                        }
-                    }
-                }) { Text(S.blackoutWarnConfirm) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBlackoutWarning = false }) { Text(S.actionCancel) }
-            }
+            onDismiss = { showOpenLinksWarning = false }
         )
     }
-    if (showBlackoutWarning) { BlackoutWarningDialog() }
 
-    @Composable
-    @NonRestartableComposable
-    fun CrashShieldInfoDialog() {
-        LucentGlassAlertDialog(
-            onDismissRequest = { showCrashShieldInfo = false },
-            title = { Text(S.crashShieldLimitsTitle) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(S.crashShieldLimitsBody)
+    if (showSelfDestructWarning) {
+        com.lucent.app.ui.settings.SharedSelfDestructWarningDialog(
+            typed = selfDestructTyped,
+            onTypedChange = { selfDestructTyped = it },
+            onEnable = {
+                showSelfDestructWarning = false
+                selfDestructTyped = ""
+                scope.launch {
+                    repo.setPwSelfDestructEnabled(true)
+                    SettingsCache.pwSelfDestructEnabled = true
                 }
             },
-            confirmButton = {
-                Button(onClick = {
-                    showCrashShieldInfo = false
-                    scope.launch {
-                        repo.setCrashShieldEnabled(true)
-                        SettingsCache.crashShieldEnabled = true
-                        SettingsCache.startupLoggingEnabled = true
-                        StartupLog.setEnabled(true)
-                        StartupLog.event(context, "crash shield: enabled from Settings")
-                    }
-                }) { Text(S.turnOn) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCrashShieldInfo = false }) { Text(S.actionCancel) }
+            onDismiss = {
+                showSelfDestructWarning = false
+                selfDestructTyped = ""
             }
         )
     }
-    if (showCrashShieldInfo) { CrashShieldInfoDialog() }
 
-    @Composable
-    @NonRestartableComposable
-    fun OpenLinksWarningDialog() {
-        LucentGlassAlertDialog(
-            onDismissRequest = { showOpenLinksWarning = false },
-            title = { Text(S.openLinksWarnTitle) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(S.openLinksWarnBody)
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    showOpenLinksWarning = false
-                    scope.launch {
-                        repo.setOpenLinksExternally(true)
-                        SettingsCache.openLinksExternally = true
-                    }
-                }) { Text(S.turnOn) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showOpenLinksWarning = false }) { Text(S.actionCancel) }
-            }
-        )
-    }
-    if (showOpenLinksWarning) { OpenLinksWarningDialog() }
-
-    @Composable
-    @NonRestartableComposable
-    fun SelfDestructWarningDialog() {
-        val phrase = S.selfDestructConfirmPhrase
-        LucentGlassAlertDialog(
-            onDismissRequest = { showSelfDestructWarning = false },
-            title = { Text(S.selfDestructWarnTitle) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(S.selfDestructWarnBody)
-                    Spacer(modifier = Modifier.height(16.dp))
-                    OutlinedTextField(
-                        value = selfDestructTyped,
-                        onValueChange = { selfDestructTyped  = com.lucent.app.collapseExcessBlankLines(it) },
-                        singleLine = true,
-                        label = { Text(S.selfDestructConfirmHint(phrase)) }
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = selfDestructTyped.trim().equals(phrase, ignoreCase = true),
-                    onClick = {
-                        showSelfDestructWarning = false
-                        selfDestructTyped = ""
-                        scope.launch {
-                            repo.setPwSelfDestructEnabled(true)
-                            SettingsCache.pwSelfDestructEnabled = true
-                        }
-                    }
-                ) { Text(S.turnOn) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showSelfDestructWarning = false
-                    selfDestructTyped = ""
-                }) { Text(S.actionCancel) }
-            }
-        )
-    }
-    if (showSelfDestructWarning) { SelfDestructWarningDialog() }
 
     var dangerAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var dangerAuthPw by remember { mutableStateOf("") }
@@ -1939,59 +1771,32 @@ fun SettingsScreen(active: Boolean = true) {
         }
     }
 
-    @Composable
-    @NonRestartableComposable
-    fun DangerAuthDialog() {
-        LucentGlassAlertDialog(
-            onDismissRequest = { dangerAuthAction = null; dangerAuthPw = ""; dangerAuthError = "" },
-            title = { Text(S.dangerAuthTitle) },
-            text = {
-                Column {
-                    Text(S.dangerAuthBody)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = dangerAuthPw,
-                        onValueChange = { dangerAuthPw  = com.lucent.app.collapseExcessBlankLines(it); dangerAuthError = ""  },
-                        label = { Text(S.lockPassword) },
-                        singleLine = true,
-                        isError = dangerAuthError.isNotEmpty(),
-                        enabled = !gateLockedOut && !gateWiping,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (dangerAuthError.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(dangerAuthError, color = Color(0xFFFF8A80), fontSize = 13.sp)
-                    }
-                    SettingsGateFeedback()
-                }
+    if (dangerAuthAction != null) {
+        com.lucent.app.ui.settings.SharedDangerAuthDialog(
+            pw = dangerAuthPw,
+            onPwChange = { dangerAuthPw = it },
+            error = dangerAuthError,
+            onErrorChange = { dangerAuthError = it },
+            appLockCreds = appLockCreds,
+            gateLockedOut = gateLockedOut,
+            gateWiping = gateWiping,
+            gateFeedback = { SettingsGateFeedback() },
+            onVerified = {
+                settingsGateSuccess()
+                val action = dangerAuthAction
+                dangerAuthAction = null
+                dangerAuthPw = ""
+                dangerAuthError = ""
+                action?.invoke()
             },
-            confirmButton = {
-                Button(
-                    enabled = dangerAuthPw.isNotEmpty() && !gateLockedOut && !gateWiping,
-                    onClick = {
-                        if (AppLock.verifyPassword(appLockCreds, dangerAuthPw)) {
-                            settingsGateSuccess()
-                            val action = dangerAuthAction
-                            dangerAuthAction = null
-                            dangerAuthPw = ""
-                            dangerAuthError = ""
-                            action?.invoke()
-                        } else {
-                            dangerAuthError = ""
-                            chargeSettingsGate()
-                        }
-                    }
-                ) { Text(S.actionConfirm) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    dangerAuthAction = null; dangerAuthPw = ""; dangerAuthError = ""
-                }) { Text(S.actionCancel) }
+            onFailed = { chargeSettingsGate() },
+            onDismiss = {
+                dangerAuthAction = null
+                dangerAuthPw = ""
+                dangerAuthError = ""
             }
         )
     }
-    if (dangerAuthAction != null) { DangerAuthDialog() }
 
 
     @Composable
@@ -2354,60 +2159,17 @@ fun SettingsScreen(active: Boolean = true) {
     }
 
     if (exportKind != null) {
-        when (exportKind) {
-            ExportKind.NOTES -> ExportSelectionScreen(
-                title = S.exportNotesScreenTitle,
-                items = notesForExport.filter { it.trashedAt == null },
-                id = { it.id },
-                label = { it.title },
-                subtitle = { formatTimestamp(it.updatedAt) },
-                timestamp = { it.updatedAt },
-                searchText = { it.title + "\n" + it.body },
-                attachmentsOf = { com.lucent.app.data.Attachments.parse(it.attachments) },
-                doodlesOf = { com.lucent.app.data.DoodleExport.canvasesOf(it) },
-                onExport = { subset, format, atts, canvases ->
-                    val doc = com.lucent.app.data.DocumentExport.exportNotes(subset, format)
-                    val canvasFiles = canvases.groupBy { it.ownerId }.flatMap { (ownerId, group) ->
-                        val owner = subset.firstOrNull { it.id == ownerId }
-                        val title = owner?.title.orEmpty().ifBlank { S.untitled }
-                        val name = if (group.size == 1) group.first().fileName
-                                   else com.lucent.app.data.DoodleExport.fileStem(title).ifBlank { S.untitled } + ".pdf"
-                        listOf(name to com.lucent.app.data.DocumentExport.doodlesPdf(group, title))
-                    }
-                    if (atts.isEmpty() && canvasFiles.isEmpty()) {
-                        launchExport("lucent-notes", doc, format)
-                    } else {
-                        val bundle = com.lucent.app.data.DocumentExport.zipWithAttachments(
-                            context, "lucent-notes.${format.extension}", doc, atts, canvasFiles
-                        )
-                        launchExport("lucent-notes", bundle, format, asZip = true)
-                    }
+        val kind = exportKind
+        if (kind != null) {
+            com.lucent.app.ui.settings.SharedSelectiveExportHost(
+                exportKind = kind,
+                notesForExport = notesForExport,
+                tasksForExport = tasksForExport,
+                onExportResult = { baseName, bytes, format, asZip ->
+                    launchExport(baseName, bytes, format, asZip = asZip)
                 },
                 onBack = { exportKind = null }
             )
-            ExportKind.TASKS -> ExportSelectionScreen(
-                title = S.exportTasksScreenTitle,
-                items = tasksForExport.filter { it.trashedAt == null },
-                id = { it.id },
-                label = { it.title },
-                subtitle = { formatTimestamp(it.createdAt) + if (it.isDone) S.doneSuffix else "" },
-                timestamp = { it.createdAt },
-                searchText = { it.title + "\n" + it.notes },
-                attachmentsOf = { com.lucent.app.data.Attachments.parse(it.attachments) },
-                onExport = { subset, format, atts, _ ->
-                    val doc = com.lucent.app.data.DocumentExport.exportTasks(subset, format)
-                    if (atts.isEmpty()) {
-                        launchExport("lucent-tasks", doc, format)
-                    } else {
-                        val bundle = com.lucent.app.data.DocumentExport.zipWithAttachments(
-                            context, "lucent-tasks.${format.extension}", doc, atts
-                        )
-                        launchExport("lucent-tasks", bundle, format, asZip = true)
-                    }
-                },
-                onBack = { exportKind = null }
-            )
-            null -> {}
         }
         return
     }

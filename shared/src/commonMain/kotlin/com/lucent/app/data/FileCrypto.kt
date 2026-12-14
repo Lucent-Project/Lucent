@@ -47,34 +47,34 @@ object FileCrypto {
         return (body - frames * perFrame).coerceAtLeast(0)
     }
 
-    fun encryptingSink(sink: Sink, key: ByteArray): Sink {
+    fun encryptingSink(sink: Sink, key: ByteArray, streamAad: ByteArray = ByteArray(0)): Sink {
         val noncePrefix = secureRandomBytes(NONCE_PREFIX_LEN)
         val buffered = sink.buffer()
         buffered.write(MAGIC)
         buffered.writeByte(VERSION.toInt())
         buffered.write(noncePrefix)
         buffered.flush()
-        return EncryptingSink(sink, key, noncePrefix)
+        return EncryptingSink(sink, key, noncePrefix, streamAad)
     }
 
-    fun decryptingSource(source: Source, key: ByteArray): Source {
+    fun decryptingSource(source: Source, key: ByteArray, streamAad: ByteArray = ByteArray(0)): Source {
         val buffered = source.buffer()
         val head = buffered.readByteArray(HEADER_LEN.toLong())
         if (!head.copyOfRange(0, MAGIC.size).contentEquals(MAGIC) || head[MAGIC.size] != VERSION) {
             throw IOException("Not a Lucent-encrypted stream")
         }
         val noncePrefix = head.copyOfRange(MAGIC.size + 1, HEADER_LEN)
-        return DecryptingSource(buffered, key, noncePrefix)
+        return DecryptingSource(buffered, key, noncePrefix, streamAad)
     }
 
-    fun encrypt(plain: ByteArray, key: ByteArray): ByteArray {
+    fun encrypt(plain: ByteArray, key: ByteArray, streamAad: ByteArray = ByteArray(0)): ByteArray {
         val buffer = Buffer()
-        encryptingSink(buffer, key).buffer().use { it.write(plain) }
+        encryptingSink(buffer, key, streamAad).buffer().use { it.write(plain) }
         return buffer.readByteArray()
     }
 
-    fun decrypt(cipherText: ByteArray, key: ByteArray): ByteArray =
-        decryptingSource(Buffer().write(cipherText), key).buffer().use { it.readByteArray() }
+    fun decrypt(cipherText: ByteArray, key: ByteArray, streamAad: ByteArray = ByteArray(0)): ByteArray =
+        decryptingSource(Buffer().write(cipherText), key, streamAad).buffer().use { it.readByteArray() }
 
     private fun nonceFor(prefix: ByteArray, counter: Int): ByteArray {
         val nonce = ByteArray(12)
@@ -86,18 +86,22 @@ object FileCrypto {
         return nonce
     }
 
-    private fun aadFor(counter: Int, isFinal: Boolean) = byteArrayOf(
-        if (isFinal) 1 else 0,
-        (counter ushr 24).toByte(),
-        (counter ushr 16).toByte(),
-        (counter ushr 8).toByte(),
-        counter.toByte()
-    )
+    private fun aadFor(counter: Int, isFinal: Boolean, streamAad: ByteArray): ByteArray {
+        val out = ByteArray(5 + streamAad.size)
+        out[0] = if (isFinal) 1 else 0
+        out[1] = (counter ushr 24).toByte()
+        out[2] = (counter ushr 16).toByte()
+        out[3] = (counter ushr 8).toByte()
+        out[4] = counter.toByte()
+        if (streamAad.isNotEmpty()) streamAad.copyInto(out, destinationOffset = 5)
+        return out
+    }
 
     private class EncryptingSink(
         private val sink: Sink,
         private val key: ByteArray,
-        private val noncePrefix: ByteArray
+        private val noncePrefix: ByteArray,
+        private val streamAad: ByteArray
     ) : Sink {
         private val buffer = Buffer()
         private var counter = 0
@@ -112,9 +116,9 @@ object FileCrypto {
 
         private fun writeFrame(isFinal: Boolean, take: Int) {
             val plain = buffer.readByteArray(take.toLong())
-            val aad = aadFor(counter, isFinal)
+            val aad = aadFor(counter, isFinal, streamAad)
             val nonce = nonceFor(noncePrefix, counter)
-            
+
             val sealed = aesGcmEncrypt(key, nonce, plain, aad)
 
             val frameHeader = Buffer()
@@ -144,7 +148,8 @@ object FileCrypto {
     private class DecryptingSource(
         private val source: Source,
         private val key: ByteArray,
-        private val noncePrefix: ByteArray
+        private val noncePrefix: ByteArray,
+        private val streamAad: ByteArray
     ) : Source {
         private val plainBuffer = Buffer()
         private val bufferedSource = source.buffer()
@@ -178,11 +183,11 @@ object FileCrypto {
             val sealed = bufferedSource.readByteArray(length.toLong())
 
             val plain = try {
-                aesGcmDecrypt(key, nonceFor(noncePrefix, counter), sealed, aadFor(counter, isFinal))
+                aesGcmDecrypt(key, nonceFor(noncePrefix, counter), sealed, aadFor(counter, isFinal, streamAad))
             } catch (t: Throwable) {
                 throw IOException("Could not decrypt — wrong key, or the file has been altered", t)
             }
-            
+
             plainBuffer.write(plain)
             counter++
             sawFinal = isFinal

@@ -7,7 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okio.FileSystem
 import okio.Path.Companion.toPath
-import okhttp3.OkHttpClient
+import com.lucent.app.network.SharedHttp
 import okhttp3.Request
 
 
@@ -119,10 +119,7 @@ object PluginCatalogRemote {
 
         return withContext(Dispatchers.IO) {
             try {
-                val client = OkHttpClient.Builder()
-                    .connectTimeout(java.time.Duration.ofSeconds(10))
-                    .readTimeout(java.time.Duration.ofSeconds(10))
-                    .build()
+                val client = SharedHttp.client(connectSeconds = 10L, readSeconds = 10L)
                 val request = Request.Builder().url(urlStr).build()
                 val json = client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw Exception("HTTP ${response.code}")

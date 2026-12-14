@@ -60,9 +60,10 @@ fun unescapeXml(value: String): String {
 }
 
 fun utcStamp(): String {
-    val format = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
-    format.timeZone = java.util.TimeZone.getTimeZone("UTC")
-    return format.format(java.util.Date())
+    val dt = kotlinx.datetime.Clock.System.now().toLocalDateTime(kotlinx.datetime.TimeZone.UTC)
+    return "${dt.year.toString().padStart(4, '0')}-${dt.monthNumber.toString().padStart(2, '0')}-" +
+        "${dt.dayOfMonth.toString().padStart(2, '0')}T" +
+        "${dt.hour.toString().padStart(2, '0')}:${dt.minute.toString().padStart(2, '0')}:${dt.second.toString().padStart(2, '0')}Z"
 }
 
 class XmlBuilder(val name: String) {

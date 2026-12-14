@@ -72,7 +72,7 @@ object EncryptionStatus {
     }
 
     fun probeSecrets(): String? {
-        val probe = "lucent-probe-" + java.util.UUID.randomUUID()
+        val probe = "lucent-probe-" + kotlin.uuid.Uuid.random()
         val sealed = try {
             LocalSecrets.encrypt(probe)
         } catch (t: Throwable) {

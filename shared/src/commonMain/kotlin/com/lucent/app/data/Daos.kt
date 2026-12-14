@@ -163,3 +163,18 @@ suspend fun NotebookDao.pruneOrphans(noteDao: NoteDao, taskDao: TaskDao) {
         taskMembers.filter { it.itemId !in alive }.forEach { deleteItemById(it.id) }
     }
 }
+
+fun escapeLikePattern(query: String): String {
+    if (query.isEmpty()) return ""
+    return buildString(query.length) {
+        for (ch in query) {
+            when (ch) {
+                '\\', '%', '_' -> {
+                    append('\\')
+                    append(ch)
+                }
+                else -> append(ch)
+            }
+        }
+    }
+}

@@ -54,12 +54,18 @@ object BackupManager {
     internal const val BACKUP_VERSION = 13
 
 
-    suspend fun exportJsonFull(
+    private data class ExportPayload(
+        val manifestJson: String,
+        val attachmentIds: List<String>
+    )
+
+    private suspend fun buildExportPayload(
         context: PlatformContext,
         db: AppDatabase,
         settings: SettingsRepository,
-        selection: BackupSelection = BackupSelection()
-    ): String {
+        selection: BackupSelection,
+        inlineAttachments: Boolean
+    ): ExportPayload {
         val modules = selection.modules
         val notes = if (BackupModule.NOTES in modules) {
             db.noteDao.getAllOnce().filter { selection.wantsNote(it.id) }
@@ -88,13 +94,48 @@ object BackupManager {
         val notebookItems = if (notebooks.isNotEmpty()) {
             notebooks.flatMap { db.notebookDao.getItemsOnce(it.id) }
         } else emptyList()
+        val attachmentIds = if (inlineAttachments) {
+            emptyList()
+        } else {
+            val collected = LinkedHashSet<String>()
+            fun collectFromJson(json: String?) {
+                if (json.isNullOrBlank() || json == "[]") return
+                for (att in Attachments.parse(json)) {
+                    if (AttachmentStore.looksLikeId(att.data)) collected.add(att.data)
+                }
+            }
+            for (note in notes) collectFromJson(note.attachments)
+            for (task in tasks) collectFromJson(task.attachments)
+            for (nb in notebooks) {
+                if (nb.color.startsWith("photo:")) {
+                    val coverId = nb.color.removePrefix("photo:")
+                    if (AttachmentStore.looksLikeId(coverId)) collected.add(coverId)
+                }
+            }
+            for (chat in chats) {
+                val single = chat.attachmentData
+                if (!single.isNullOrBlank() && AttachmentStore.looksLikeId(single)) collected.add(single)
+                collectFromJson(chat.attachmentList)
+            }
+            collected.toList()
+        }
         val jsonObj = BackupManifestBuilder.build(
             context, notes, tasks, noteVersions, taskVersions, chats, conversations, settings,
             notebooks = notebooks, notebookItems = notebookItems,
-            inlineAttachments = true, modules = modules, apiProfileNames = selection.apiProfileNames
+            inlineAttachments = inlineAttachments, modules = modules, apiProfileNames = selection.apiProfileNames
         )
-        return prettyJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), jsonObj)
+        return ExportPayload(
+            prettyJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), jsonObj),
+            attachmentIds
+        )
     }
+
+    suspend fun exportJsonFull(
+        context: PlatformContext,
+        db: AppDatabase,
+        settings: SettingsRepository,
+        selection: BackupSelection = BackupSelection()
+    ): String = buildExportPayload(context, db, settings, selection, inlineAttachments = true).manifestJson
 
     suspend fun exportEncrypted(
         context: PlatformContext,
@@ -110,8 +151,8 @@ object BackupManager {
         val modules = selection.modules
         val exportJob = coroutineContext[Job]
         val cancelled: () -> Boolean = { exportJob?.isActive == false }
-        val json = exportJsonFull(context, db, settings, selection)
-        val jsonBytes = json.toByteArray(Charsets.UTF_8)
+        val payload = buildExportPayload(context, db, settings, selection, inlineAttachments = false)
+        val jsonBytes = payload.manifestJson.toByteArray(Charsets.UTF_8)
 
         val modelFiles: List<Pair<String, okio.Path>> =
             if (BackupModule.LOCAL_MODEL_FILES in modules) {
@@ -134,14 +175,20 @@ object BackupManager {
                 HarnessBackup.useHome { HarnessBackup.listFiles().map { it.first to it.second.toString().toPath() } }
             } else emptyList()
 
+        val attachmentEntries = payload.attachmentIds.filter { AttachmentStore.exists(context, it) }
         val blobs = modelFiles + fontFiles + harnessFiles
-        val sink = if (passwords.isNotEmpty()) {
-            BackupCrypto.encryptingSinkMultiPassword(out, passwords, recovery, dek ?: secureRandomBytes(32))
+        val slotPasswords = when {
+            passwords.isNotEmpty() -> passwords
+            !password.isNullOrEmpty() && recovery != null && dek != null -> listOf(password)
+            else -> emptyList()
+        }
+        val sink = if (slotPasswords.isNotEmpty()) {
+            BackupCrypto.encryptingSinkMultiPassword(out, slotPasswords, recovery, dek ?: secureRandomBytes(32))
         } else {
             BackupCrypto.encryptingSink(out, password)
         }
         sink.buffer().use { cipherOut ->
-            if (blobs.isEmpty()) {
+            if (blobs.isEmpty() && attachmentEntries.isEmpty()) {
                 cipherOut.write(jsonBytes)
                 cipherOut.flush()
                 return@use
@@ -165,6 +212,25 @@ object BackupManager {
                     }
                 }
             }
+            for (attId in attachmentEntries) {
+                BackupFrames.throwIfCancelled(cancelled)
+                val src = AttachmentStore.openSource(context, attId) ?: continue
+                val dataLen = AttachmentStore.sizeOf(context, attId)
+                val nameBytes = (BackupFrames.ATTACHMENT_BLOB_PREFIX + attId).toByteArray(Charsets.UTF_8)
+                BackupFrames.writeInt(cipherOut, nameBytes.size)
+                cipherOut.write(nameBytes)
+                BackupFrames.writeLong(cipherOut, dataLen)
+                src.use { input ->
+                    var written = 0L
+                    while (written < dataLen) {
+                        BackupFrames.throwIfCancelled(cancelled)
+                        val n = input.read(buffer, 0, minOf(dataLen - written, buffer.size.toLong()).toInt())
+                        if (n < 0) throw okio.EOFException("Attachment $attId ended early ($written/$dataLen)")
+                        cipherOut.write(buffer, 0, n)
+                        written += n
+                    }
+                }
+            }
             cipherOut.flush()
         }
         StartupLog.event(
@@ -175,7 +241,8 @@ object BackupManager {
                 (selection.conversationIds?.let { "; chats=${it.size}" } ?: "") +
                 (selection.apiProfileNames?.let { "; apiProfiles=${it.size}" } ?: "") +
                 "; models=${modelFiles.size}; fonts=${fontFiles.size}; harness=${harnessFiles.size}" +
-                "; password=${if (password.isNullOrEmpty()) "no" else "yes"}"
+                "; attachments=${attachmentEntries.size}" +
+                "; password=${if (slotPasswords.isEmpty() && password.isNullOrEmpty()) "no" else "yes"}"
         )
     }
 
@@ -426,23 +493,37 @@ object BackupManager {
         val cancelled: () -> Boolean = { commitJob?.isActive == false }
         var restoredModels = 0
         var restoredFonts = 0
+        var restoredAttachments = 0
         var restoredHarness = 0
         var harnessProblems: List<String> = emptyList()
         if (preview.hasBlobs && source != null) {
             val wantModels = BackupModule.LOCAL_MODEL_FILES in modules
             val wantFonts = BackupModule.SETTINGS in modules
+            val wantAttachments = BackupModule.NOTES in modules ||
+                BackupModule.TASKS in modules ||
+                BackupModule.CHATS in modules
             val wantHarness = BackupModule.HARNESS in modules
-            if (wantModels || wantFonts) {
+            if (wantModels || wantFonts || wantAttachments) {
                 val scratch = ByteArray(1 shl 16)
                 var plain: okio.Source? = null
                 try {
                     plain = BackupFrames.openDecrypted(source, preview.password, preview.recoveryAnswer)
                     BackupFrames.scanPayload(plain, cancelled) { name, dataLen, data ->
-                        val (m, f) = BackupFrames.restoreOneBlob(
-                            context, name, dataLen, data, wantModels, wantFonts, scratch, cancelled
-                        )
-                        restoredModels += m
-                        restoredFonts += f
+                        when (BackupFrames.blobKind(name)) {
+                            BackupFrames.BlobKind.ATTACHMENT ->
+                                restoredAttachments += BackupFrames.restoreOneAttachment(
+                                    context, name, dataLen, data, wantAttachments, scratch, cancelled
+                                )
+                            BackupFrames.BlobKind.MODEL, BackupFrames.BlobKind.FONT -> {
+                                val (m, f) = BackupFrames.restoreOneBlob(
+                                    context, name, dataLen, data, wantModels, wantFonts, scratch, cancelled
+                                )
+                                restoredModels += m
+                                restoredFonts += f
+                            }
+                            BackupFrames.BlobKind.HARNESS ->
+                                BackupFrames.skipFully(data, dataLen, scratch, cancelled)
+                        }
                     }
                 } catch (t: Throwable) {
                     if (t is CancellationException) throw t
@@ -468,6 +549,7 @@ object BackupManager {
                 (conversationIds?.let { "; chats=${it.size}" } ?: "") +
                 (apiProfileNames?.let { "; apiProfiles=${it.size}" } ?: "") +
                 "; models=$restoredModels; fonts=$restoredFonts; harness=$restoredHarness" +
+                "; attachments=$restoredAttachments" +
                 (if (harnessProblems.isEmpty()) "" else "; harnessProblems=${harnessProblems.joinToString("|")}")
         )
         var report = summary
@@ -484,7 +566,7 @@ object BackupManager {
 
     fun peekPasswordRequirement(source: BackupSource): BackupCrypto.Header? = try {
         source.open().use { input ->
-            val head = ByteArray(8192)
+            val head = ByteArray(16384)
             var read = 0
             while (read < head.size) {
                 val n = input.read(head, read, head.size - read)

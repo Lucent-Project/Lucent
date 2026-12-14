@@ -605,7 +605,13 @@ object FileTools : HarnessGroupTools {
             sb.append("Size: ${Workspace.humanSize((okio.FileSystem.SYSTEM.metadataOrNull(path)?.size ?: 0L))} (${(okio.FileSystem.SYSTEM.metadataOrNull(path)?.size ?: 0L)} bytes)\n")
             sb.append("Lines: ${Workspace.countLines(path)}\n")
         }
-        sb.append("Modified: ${java.util.Date(FileSystem.SYSTEM.metadataOrNull(path)?.lastModifiedAtMillis ?: 0L)}\n")
+        val modMillis = FileSystem.SYSTEM.metadataOrNull(path)?.lastModifiedAtMillis ?: 0L
+        val modDt = kotlinx.datetime.Instant.fromEpochMilliseconds(modMillis)
+            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+        val modStamp = "${modDt.year.toString().padStart(4, '0')}-${modDt.monthNumber.toString().padStart(2, '0')}-" +
+            "${modDt.dayOfMonth.toString().padStart(2, '0')} " +
+            "${modDt.hour.toString().padStart(2, '0')}:${modDt.minute.toString().padStart(2, '0')}:${modDt.second.toString().padStart(2, '0')}"
+        sb.append("Modified: $modStamp\n")
         sb.append("Inside workspace: $inside\n")
         sb.append("Readable: ${Workspace.readable(ctx, path.toString())}, writable: ${Workspace.writable(ctx, path.toString())}\n")
         sb.append("Snapshots: ${snapshots.size}${if (snapshots.isNotEmpty()) " (latest ${snapshots.first().id})" else ""}")

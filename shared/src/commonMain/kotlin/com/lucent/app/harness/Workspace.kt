@@ -11,7 +11,9 @@ object Workspace {
     private const val TEXT_PROBE_BYTES = 4096
 
     private val BLOCKED_PREFIXES = listOf(
-        "/proc", "/sys", "/dev", "/system", "/vendor", "/product", "/apex", "/data/data", "/data/system"
+        "/proc", "/sys", "/dev", "/system", "/vendor", "/product", "/apex",
+        "/data/data", "/data/system", "/data/user", "/data/user_de", "/data/misc",
+        "/efs", "/metadata"
     )
 
     fun normalize(path: String): String = path.trim().replace('\\', '/').removeSuffix("/")
@@ -38,10 +40,61 @@ object Workspace {
             }
     }
 
+    private fun matchesPathPrefix(candidate: String, prefix: String, ignoreCase: Boolean): Boolean =
+        candidate.equals(prefix, ignoreCase = ignoreCase) ||
+            candidate.startsWith("$prefix/", ignoreCase = ignoreCase)
+
+    private fun lexicalNormalize(path: String): String {
+        val clean = normalize(path)
+        if (clean.isEmpty()) return ""
+        val hasRoot = clean.startsWith("/")
+        val parts = ArrayList<String>()
+        for (segment in clean.split('/')) {
+            when {
+                segment.isEmpty() || segment == "." -> {}
+                segment == ".." -> if (parts.isNotEmpty() && parts.last() != "..") parts.removeAt(parts.size - 1)
+                else -> parts.add(segment)
+            }
+        }
+        val joined = parts.joinToString("/")
+        return if (hasRoot) "/$joined" else joined
+    }
+
+    private fun isProtectedAppPath(clean: String, rawPath: String): Boolean {
+        val ignoreCase = !harnessIsAndroid
+        val rawFiles = runCatching { lexicalNormalize(HarnessRuntime.filesDirPath()) }.getOrNull().orEmpty()
+        val canonFiles = runCatching { lexicalNormalize(fs.canonicalize(HarnessRuntime.filesDirPath())) }.getOrNull().orEmpty()
+        val bases = listOf(rawFiles, canonFiles).filter { it.isNotEmpty() }.distinct()
+        if (bases.isEmpty()) return false
+        val candidates = ArrayList<String>(2)
+        candidates.add(lexicalNormalize(clean))
+        val canonTarget = runCatching { lexicalNormalize(fs.canonicalize(rawPath)) }.getOrNull()
+        if (!canonTarget.isNullOrEmpty() && canonTarget != candidates[0]) candidates.add(canonTarget)
+        for (candidate in candidates) {
+            for (base in bases) {
+                if (matchesPathPrefix(candidate, "$base/keys", ignoreCase)) return true
+                if (matchesPathPrefix(candidate, "$base/lucent_settings.json", ignoreCase)) return true
+                if (matchesPathPrefix(candidate, "$base/datastore", ignoreCase)) return true
+                val dbPrefix = "$base/lucent.db"
+                if (candidate.startsWith(dbPrefix, ignoreCase = ignoreCase)) {
+                    val tail = candidate.substring(dbPrefix.length)
+                    if (tail.isEmpty() || tail.startsWith("-") || tail.startsWith(".")) return true
+                }
+                val parentEnd = base.lastIndexOf('/')
+                if (parentEnd > 0) {
+                    val siblingDatabases = base.substring(0, parentEnd) + "/databases"
+                    if (matchesPathPrefix(candidate, siblingDatabases, ignoreCase)) return true
+                }
+            }
+        }
+        return false
+    }
+
     fun blocked(path: String): Boolean {
         val clean = normalize(path)
         if (clean.isEmpty()) return false
         if (isAllowedSelfTestCache(clean)) return false
+        if (isProtectedAppPath(clean, path)) return true
         if (harnessIsAndroid) {
             if (BLOCKED_PREFIXES.any { clean == it || clean.startsWith("$it/") }) return true
         } else {

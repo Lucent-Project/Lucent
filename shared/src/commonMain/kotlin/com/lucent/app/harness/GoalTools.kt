@@ -311,7 +311,7 @@ object GoalStore {
     fun create(context: PlatformContext, conversationId: Long, objective: String, maxRounds: Int): GoalState {
         val now = System.currentTimeMillis()
         val fresh = GoalState(
-            id = "goal-" + java.util.UUID.randomUUID().toString().replace("-", "").take(10),
+            id = "goal-" + kotlin.uuid.Uuid.random().toString().replace("-", "").take(10),
             revision = 1,
             objective = objective,
             phase = GoalPhase.ACTIVE,

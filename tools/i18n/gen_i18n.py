@@ -50,14 +50,14 @@ for k in ANDROID_ONLY:
 def base_decl(key, en):
     if is_fn(key):
         return f'    open fun {key}: String = "{esc(en)}"'
-    return f'    open val {key}: String = "{esc(en)}"'
+    return f'    open val {key}: String get() = "{esc(en)}"'
 
 def override_decl(key, val):
     if val is None:
         return None
     if is_fn(key):
         return f'    override fun {key}: String = "{esc(val)}"'
-    return f'    override val {key}: String = "{esc(val)}"'
+    return f'    override val {key}: String get() = "{esc(val)}"'
 
 header = '''package com.lucent.app.i18n
 
@@ -173,16 +173,17 @@ fun lucentLocale(): java.util.Locale {
 }
 
 object LDates {
+    private val lock = Any()
     private var cachedFor: Tr? = null
     private val cache = HashMap<String, java.time.format.DateTimeFormatter>()
 
-    fun of(pattern: String): java.time.format.DateTimeFormatter {
+    fun of(pattern: String): java.time.format.DateTimeFormatter = synchronized(lock) {
         val now = L.current
         if (cachedFor !== now) {
             cache.clear()
             cachedFor = now
         }
-        return cache.getOrPut(pattern) { java.time.format.DateTimeFormatter.ofPattern(pattern, lucentLocale()) }
+        cache.getOrPut(pattern) { java.time.format.DateTimeFormatter.ofPattern(pattern, lucentLocale()) }
     }
 }
 

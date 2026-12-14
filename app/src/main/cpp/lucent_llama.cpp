@@ -2,10 +2,13 @@
 #include <jni.h>
 #include <android/log.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "llama.h"
@@ -55,7 +58,20 @@ struct Session {
     std::atomic<bool> stop{false};
     std::atomic<bool> busy{false};
     void *          mtmd    = nullptr;
+    std::vector<llama_token> kv_tokens;
+    std::string     last_sys_prefix_text;
 };
+
+std::mutex g_sessions_mtx;
+std::unordered_map<jlong, std::shared_ptr<Session>> g_sessions;
+std::atomic<jlong> g_next_id{1};
+
+std::shared_ptr<Session> find_session(jlong handle) {
+    if (handle <= 0) return nullptr;
+    std::lock_guard<std::mutex> lock(g_sessions_mtx);
+    auto it = g_sessions.find(handle);
+    return it == g_sessions.end() ? nullptr : it->second;
+}
 
 std::once_flag g_backend_once;
 
@@ -105,10 +121,18 @@ std::string from_jstring(JNIEnv * env, jstring js) {
 }
 
 std::string piece_of(const llama_vocab * vocab, llama_token tok) {
-    char buf[256];
-    int n = llama_token_to_piece(vocab, tok, buf, sizeof(buf), 0, false);
-    if (n <= 0) return "";
-    return std::string(buf, (size_t) n);
+    char stack_buf[256];
+    int n = llama_token_to_piece(vocab, tok, stack_buf, sizeof(stack_buf), 0, false);
+    if (n > 0) return std::string(stack_buf, (size_t) n);
+    if (n < 0) {
+        std::string big((size_t) -n, '\0');
+        int n2 = llama_token_to_piece(vocab, tok, big.data(), (int) big.size(), 0, false);
+        if (n2 > 0) {
+            big.resize((size_t) n2);
+            return big;
+        }
+    }
+    return "";
 }
 
 std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string & text, bool add_special) {
@@ -124,6 +148,58 @@ std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string &
     return out;
 }
 
+std::string apply_chat_slice(const char * tmpl, const std::vector<llama_chat_message> & msgs, bool add_assistant) {
+    std::string out;
+    if (tmpl) {
+        size_t total_chars = 0;
+        for (const auto & m : msgs) {
+            if (m.role) total_chars += std::strlen(m.role);
+            if (m.content) total_chars += std::strlen(m.content);
+        }
+        std::vector<char> buf(total_chars * 2 + 1024);
+        int32_t len = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), add_assistant, buf.data(), (int32_t) buf.size());
+        if (len > (int32_t) buf.size()) {
+            buf.resize((size_t) len + 1);
+            len = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), add_assistant, buf.data(), (int32_t) buf.size());
+        }
+        if (len > 0) out.assign(buf.data(), (size_t) len);
+    }
+    if (out.empty()) {
+        for (const auto & m : msgs) {
+            std::string role = m.role ? m.role : "";
+            std::string text = m.content ? m.content : "";
+            out += "<|im_start|>" + role + "\n" + text + "<|im_end|>\n";
+        }
+        if (add_assistant) out += "<|im_start|>assistant\n";
+    }
+    return out;
+}
+
+void emit_piece(JNIEnv * env, jobject callback, jmethodID onPiece, const std::string & ready, std::atomic<bool> & stop_flag) {
+    if (ready.empty()) return;
+    jstring jpiece = to_jstring(env, ready);
+    if (jpiece) {
+        env->CallVoidMethod(callback, onPiece, jpiece);
+        env->DeleteLocalRef(jpiece);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            stop_flag.store(true);
+        }
+    }
+}
+
+void destroy_session(const std::shared_ptr<Session> & s) {
+    if (!s) return;
+    std::lock_guard<std::mutex> guard(s->mutex);
+#ifndef LUCENT_NO_MTMD
+    if (s->mtmd)    { mtmd_free((mtmd_context *) s->mtmd); s->mtmd = nullptr; }
+#endif
+    if (s->sampler) { llama_sampler_free(s->sampler); s->sampler = nullptr; }
+    if (s->ctx)     { llama_free(s->ctx);             s->ctx = nullptr; }
+    if (s->model)   { llama_model_free(s->model);     s->model = nullptr; }
+    s->kv_tokens.clear();
+}
+
 }
 
 extern "C" {
@@ -135,8 +211,7 @@ Java_com_lucent_app_local_LocalLlm_nativeLoad(JNIEnv * env, jobject, jstring jpa
          ggml_backend_reg_count(), ggml_backend_dev_count(), (int) llama_supports_gpu_offload());
     const std::string path = from_jstring(env, jpath);
 
-    auto * s = new (std::nothrow) Session();
-    if (!s) return 0;
+    auto s = std::make_shared<Session>();
 
     try {
         llama_model_params mparams = llama_model_default_params();
@@ -145,7 +220,7 @@ Java_com_lucent_app_local_LocalLlm_nativeLoad(JNIEnv * env, jobject, jstring jpa
         mparams.n_gpu_layers = n_gpu_layers > 0 ? n_gpu_layers : 0;
 
         s->model = llama_model_load_from_file(path.c_str(), mparams);
-        if (!s->model) { LOGE("model load failed: %s", path.c_str()); delete s; return 0; }
+        if (!s->model) { LOGE("model load failed: %s", path.c_str()); return 0; }
         s->vocab = llama_model_get_vocab(s->model);
 
         llama_context_params cparams = llama_context_default_params();
@@ -155,7 +230,7 @@ Java_com_lucent_app_local_LocalLlm_nativeLoad(JNIEnv * env, jobject, jstring jpa
         cparams.n_threads_batch = n_threads > 0 ? n_threads : 4;
 
         s->ctx = llama_init_from_model(s->model, cparams);
-        if (!s->ctx) { LOGE("context init failed"); llama_model_free(s->model); delete s; return 0; }
+        if (!s->ctx) { LOGE("context init failed"); llama_model_free(s->model); s->model = nullptr; return 0; }
         s->n_ctx = (int) llama_n_ctx(s->ctx);
 
         llama_sampler_chain_params sp = llama_sampler_chain_default_params();
@@ -171,12 +246,16 @@ Java_com_lucent_app_local_LocalLlm_nativeLoad(JNIEnv * env, jobject, jstring jpa
         LOGI("loaded %s (n_ctx=%d, threads=%d, gpu_layers=%d, vocab=%d, n_ctx_train=%d, model=%s)",
              path.c_str(), s->n_ctx, (int) cparams.n_threads, (int) n_gpu_layers,
              (int) llama_vocab_n_tokens(s->vocab), (int) llama_model_n_ctx_train(s->model), desc);
-        return (jlong) (intptr_t) s;
+
+        const jlong handle = g_next_id.fetch_add(1, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mtx);
+            g_sessions[handle] = s;
+        }
+        return handle;
     } catch (...) {
         LOGE("exception during load");
-        if (s->ctx) llama_free(s->ctx);
-        if (s->model) llama_model_free(s->model);
-        delete s;
+        destroy_session(s);
         return 0;
     }
 }
@@ -184,8 +263,11 @@ Java_com_lucent_app_local_LocalLlm_nativeLoad(JNIEnv * env, jobject, jstring jpa
 JNIEXPORT jstring JNICALL
 Java_com_lucent_app_local_LocalLlm_nativeChatPrompt(JNIEnv * env, jobject, jlong handle,
                                                     jobjectArray jroles, jobjectArray jtexts, jboolean add_assistant) {
-    auto * s = (Session *) (intptr_t) handle;
-    if (!s || !s->model) return to_jstring(env, "");
+    auto s = find_session(handle);
+    if (!s) return to_jstring(env, "");
+
+    std::lock_guard<std::mutex> guard(s->mutex);
+    if (!s->model) return to_jstring(env, "");
 
     jsize n = env->GetArrayLength(jroles);
     if (env->GetArrayLength(jtexts) < n) n = env->GetArrayLength(jtexts);
@@ -202,28 +284,17 @@ Java_com_lucent_app_local_LocalLlm_nativeChatPrompt(JNIEnv * env, jobject, jlong
     }
 
     std::vector<llama_chat_message> msgs((size_t) n);
-    size_t total_chars = 0;
     for (jsize i = 0; i < n; ++i) {
         msgs[(size_t) i] = { roles[(size_t) i].c_str(), texts[(size_t) i].c_str() };
-        total_chars += roles[(size_t) i].size() + texts[(size_t) i].size();
     }
 
     const char * tmpl = llama_model_chat_template(s->model, nullptr);
-    std::string out;
-    if (tmpl) {
-        std::vector<char> buf(total_chars * 2 + 1024);
-        int32_t len = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), add_assistant, buf.data(), (int32_t) buf.size());
-        if (len > (int32_t) buf.size()) {
-            buf.resize((size_t) len + 1);
-            len = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), add_assistant, buf.data(), (int32_t) buf.size());
-        }
-        if (len > 0) out.assign(buf.data(), (size_t) len);
-    }
-    if (out.empty()) {
-        for (jsize i = 0; i < n; ++i) {
-            out += "<|im_start|>" + roles[(size_t) i] + "\n" + texts[(size_t) i] + "<|im_end|>\n";
-        }
-        if (add_assistant) out += "<|im_start|>assistant\n";
+    std::string out = apply_chat_slice(tmpl, msgs, add_assistant);
+    if (n > 1 && roles[0] == "system") {
+        std::vector<llama_chat_message> sys_only = { msgs[0] };
+        s->last_sys_prefix_text = apply_chat_slice(tmpl, sys_only, false);
+    } else {
+        s->last_sys_prefix_text.clear();
     }
     return to_jstring(env, out);
 }
@@ -231,10 +302,11 @@ Java_com_lucent_app_local_LocalLlm_nativeChatPrompt(JNIEnv * env, jobject, jlong
 JNIEXPORT jint JNICALL
 Java_com_lucent_app_local_LocalLlm_nativeGenerate(JNIEnv * env, jobject, jlong handle,
                                                   jstring jprompt, jint max_new, jobject callback) {
-    auto * s = (Session *) (intptr_t) handle;
-    if (!s || !s->ctx) return -1;
+    auto s = find_session(handle);
+    if (!s) return -1;
 
     std::lock_guard<std::mutex> guard(s->mutex);
+    if (!s->ctx) return -1;
     s->busy.store(true);
     s->stop.store(false);
 
@@ -262,16 +334,41 @@ Java_com_lucent_app_local_LocalLlm_nativeGenerate(JNIEnv * env, jobject, jlong h
         const int budget = max_new > 0 ? max_new : 512;
         const int max_prompt = s->n_ctx - budget - 8;
         if (max_prompt > 0 && (int) tokens.size() > max_prompt) {
+            size_t keep_head = 0;
+            if (!s->last_sys_prefix_text.empty() && prompt.rfind(s->last_sys_prefix_text, 0) == 0) {
+                std::vector<llama_token> sys_tokens = tokenize(s->vocab, s->last_sys_prefix_text, true);
+                size_t sys_bound = std::min(sys_tokens.size(), (size_t) (max_prompt / 2));
+                while (keep_head < sys_bound && tokens[keep_head] == sys_tokens[keep_head]) {
+                    ++keep_head;
+                }
+            }
+            if (keep_head == 0 && max_prompt > 64) {
+                keep_head = 1;
+            }
+            const size_t tail_keep = (size_t) max_prompt - keep_head;
             const size_t dropped = tokens.size() - (size_t) max_prompt;
-            LOGE("generate: prompt does not fit — dropped the %zu oldest of %zu tokens (max_prompt=%d, max_new=%d, n_ctx=%d); kept the newest %d tokens, which hold the newest history and the latest user turn, and hold the tool protocol only if it falls inside that window",
-                 dropped, tokens.size(), max_prompt, budget, s->n_ctx, max_prompt);
-            tokens.erase(tokens.begin(), tokens.end() - max_prompt);
+            LOGE("generate: prompt does not fit — kept %zu prefix tokens and newest %zu tail tokens (dropped %zu of %zu tokens, max_prompt=%d, budget=%d, n_ctx=%d)",
+                 keep_head, tail_keep, dropped, tokens.size(), max_prompt, budget, s->n_ctx);
+            tokens.erase(tokens.begin() + (ptrdiff_t) keep_head, tokens.end() - (ptrdiff_t) tail_keep);
         }
 
-        llama_memory_clear(llama_get_memory(s->ctx), true);
+        llama_memory_t mem = llama_get_memory(s->ctx);
+        size_t common = 0;
+        while (common < s->kv_tokens.size() && common + 1 < tokens.size() && s->kv_tokens[common] == tokens[common]) {
+            ++common;
+        }
+        if (common == 0) {
+            llama_memory_clear(mem, true);
+        } else if (common < s->kv_tokens.size()) {
+            if (!llama_memory_seq_rm(mem, 0, (llama_pos) common, -1)) {
+                llama_memory_clear(mem, true);
+                common = 0;
+            }
+        }
+        s->kv_tokens.resize(common);
         llama_sampler_reset(s->sampler);
 
-        LOGI("generate: prompt=%zu tokens, budget=%d, n_ctx=%d", tokens.size(), (int) budget, s->n_ctx);
+        LOGI("generate: prompt=%zu tokens, reused=%zu, budget=%d, n_ctx=%d", tokens.size(), common, (int) budget, s->n_ctx);
 
         const int n_batch = 512;
         llama_batch batch = llama_batch_init(n_batch, 0, 1);
@@ -285,18 +382,29 @@ Java_com_lucent_app_local_LocalLlm_nativeGenerate(JNIEnv * env, jobject, jlong h
             batch.n_tokens++;
         };
 
-        llama_pos n_past = 0;
+        llama_pos n_past = (llama_pos) common;
 
-        for (size_t i = 0; i < tokens.size(); ) {
-            if (s->stop.load()) { llama_batch_free(batch); s->busy.store(false); return 1; }
+        for (size_t i = common; i < tokens.size(); ) {
+            if (s->stop.load()) {
+                llama_batch_free(batch);
+                s->kv_tokens.clear();
+                llama_memory_clear(mem, true);
+                s->busy.store(false);
+                return 1;
+            }
             size_t end = std::min(i + (size_t) n_batch, tokens.size());
             batch.n_tokens = 0;
             for (size_t j = i; j < end; ++j) put(tokens[j], n_past++, j + 1 == end);
             int dec = llama_decode(s->ctx, batch);
             if (dec != 0) {
                 LOGE("prompt decode failed: rc=%d at pos=%d (n_ctx=%d, batch=%d)", dec, (int) n_past, s->n_ctx, batch.n_tokens);
-                llama_batch_free(batch); s->busy.store(false); return -4;
+                llama_batch_free(batch);
+                s->kv_tokens.clear();
+                llama_memory_clear(mem, true);
+                s->busy.store(false);
+                return -4;
             }
+            for (size_t j = i; j < end; ++j) s->kv_tokens.push_back(tokens[j]);
             i = end;
         }
 
@@ -312,19 +420,25 @@ Java_com_lucent_app_local_LocalLlm_nativeGenerate(JNIEnv * env, jobject, jlong h
             if (pending.size() > hold) {
                 std::string ready = pending.substr(0, pending.size() - hold);
                 pending.erase(0, pending.size() - hold);
-                jstring jpiece = to_jstring(env, ready);
-                if (jpiece) {
-                    env->CallVoidMethod(callback, onPiece, jpiece);
-                    env->DeleteLocalRef(jpiece);
-                    if (env->ExceptionCheck()) { env->ExceptionClear(); s->stop.store(true); }
-                }
+                emit_piece(env, callback, onPiece, ready, s->stop);
             }
 
             batch.n_tokens = 0;
             put(tok, n_past++, true);
             int dec = llama_decode(s->ctx, batch);
-            if (dec != 0) { LOGE("gen decode failed: rc=%d at pos=%d", dec, (int) n_past); rc = -5; break; }
+            if (dec != 0) {
+                LOGE("gen decode failed: rc=%d at pos=%d", dec, (int) n_past);
+                s->kv_tokens.clear();
+                llama_memory_clear(mem, true);
+                rc = -5;
+                break;
+            }
+            s->kv_tokens.push_back(tok);
             ++produced;
+        }
+        if (!pending.empty() && !s->stop.load()) {
+            emit_piece(env, callback, onPiece, pending, s->stop);
+            pending.clear();
         }
         llama_batch_free(batch);
 
@@ -335,6 +449,7 @@ Java_com_lucent_app_local_LocalLlm_nativeGenerate(JNIEnv * env, jobject, jlong h
         }
     } catch (...) {
         LOGE("exception during generate");
+        s->kv_tokens.clear();
         rc = -6;
     }
 
@@ -344,29 +459,26 @@ Java_com_lucent_app_local_LocalLlm_nativeGenerate(JNIEnv * env, jobject, jlong h
 
 JNIEXPORT void JNICALL
 Java_com_lucent_app_local_LocalLlm_nativeStop(JNIEnv *, jobject, jlong handle) {
-    auto * s = (Session *) (intptr_t) handle;
+    auto s = find_session(handle);
     if (s) s->stop.store(true);
 }
 
 JNIEXPORT void JNICALL
 Java_com_lucent_app_local_LocalLlm_nativeUnload(JNIEnv *, jobject, jlong handle) {
-    auto * s = (Session *) (intptr_t) handle;
+    std::shared_ptr<Session> s;
+    {
+        std::lock_guard<std::mutex> lock(g_sessions_mtx);
+        auto it = g_sessions.find(handle);
+        if (it != g_sessions.end()) {
+            s = std::move(it->second);
+            g_sessions.erase(it);
+        }
+    }
     if (!s) return;
     s->stop.store(true);
-    {
-        std::lock_guard<std::mutex> guard(s->mutex);
-#ifndef LUCENT_NO_MTMD
-        if (s->mtmd)    { mtmd_free((mtmd_context *) s->mtmd); s->mtmd = nullptr; }
-#endif
-        if (s->sampler) { llama_sampler_free(s->sampler); s->sampler = nullptr; }
-        if (s->ctx)     { llama_free(s->ctx);             s->ctx = nullptr; }
-        if (s->model)   { llama_model_free(s->model);     s->model = nullptr; }
-    }
-    delete s;
+    destroy_session(s);
     LOGI("unloaded — model memory released");
 }
-
-
 
 JNIEXPORT jboolean JNICALL
 Java_com_lucent_app_local_LocalLlm_nativeMtmdLoad(JNIEnv * env, jobject, jlong handle, jstring jpath, jint n_threads) {
@@ -375,9 +487,10 @@ Java_com_lucent_app_local_LocalLlm_nativeMtmdLoad(JNIEnv * env, jobject, jlong h
     LOGE("mtmd: engine built without multimodal support");
     return JNI_FALSE;
 #else
-    auto * s = (Session *) (intptr_t) handle;
-    if (!s || !s->model) return JNI_FALSE;
+    auto s = find_session(handle);
+    if (!s) return JNI_FALSE;
     std::lock_guard<std::mutex> guard(s->mutex);
+    if (!s->model) return JNI_FALSE;
     if (s->mtmd) { mtmd_free((mtmd_context *) s->mtmd); s->mtmd = nullptr; }
     const std::string path = from_jstring(env, jpath);
     try {
@@ -415,11 +528,13 @@ Java_com_lucent_app_local_LocalLlm_nativeGenerateWithImages(JNIEnv * env, jobjec
     (void) env; (void) handle; (void) jprompt; (void) jimages; (void) max_new; (void) callback;
     return -30;
 #else
-    auto * s = (Session *) (intptr_t) handle;
-    if (!s || !s->ctx) return -1;
-    if (!s->mtmd) return -30;
+    auto s = find_session(handle);
+    if (!s) return -1;
 
     std::lock_guard<std::mutex> guard(s->mutex);
+    if (!s->ctx) return -1;
+    if (!s->mtmd) return -30;
+
     s->busy.store(true);
     s->stop.store(false);
     auto * mctx = (mtmd_context *) s->mtmd;
@@ -467,6 +582,7 @@ Java_com_lucent_app_local_LocalLlm_nativeGenerateWithImages(JNIEnv * env, jobjec
         }
 
         if (rc == 0) {
+            s->kv_tokens.clear();
             llama_memory_clear(llama_get_memory(s->ctx), true);
             llama_sampler_reset(s->sampler);
 
@@ -504,12 +620,7 @@ Java_com_lucent_app_local_LocalLlm_nativeGenerateWithImages(JNIEnv * env, jobjec
                     if (pending.size() > hold) {
                         std::string ready = pending.substr(0, pending.size() - hold);
                         pending.erase(0, pending.size() - hold);
-                        jstring jpiece = to_jstring(env, ready);
-                        if (jpiece) {
-                            env->CallVoidMethod(callback, onPiece, jpiece);
-                            env->DeleteLocalRef(jpiece);
-                            if (env->ExceptionCheck()) { env->ExceptionClear(); s->stop.store(true); }
-                        }
+                        emit_piece(env, callback, onPiece, ready, s->stop);
                     }
 
                     batch.n_tokens = 0;
@@ -517,6 +628,10 @@ Java_com_lucent_app_local_LocalLlm_nativeGenerateWithImages(JNIEnv * env, jobjec
                     int dec = llama_decode(s->ctx, batch);
                     if (dec != 0) { LOGE("mtmd: gen decode failed rc=%d at pos=%d", dec, (int) n_past); rc = -5; break; }
                     ++produced;
+                }
+                if (!pending.empty() && !s->stop.load()) {
+                    emit_piece(env, callback, onPiece, pending, s->stop);
+                    pending.clear();
                 }
                 llama_batch_free(batch);
 

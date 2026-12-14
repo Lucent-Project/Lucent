@@ -33,12 +33,12 @@ interface AndroidNoteDao : NoteDao {
     @Query(
         """
         SELECT * FROM notes
-        WHERE (:text = ''
-                OR title LIKE '%' || :text || '%'
-                OR body LIKE '%' || :text || '%'
-                OR tags LIKE '%' || :text || '%'
-                OR checklist LIKE '%' || :text || '%')
-          AND (:tag = '' OR tags LIKE '%' || :tag || '%')
+        WHERE (:escapedText = ''
+                OR title LIKE '%' || :escapedText || '%' ESCAPE '\'
+                OR body LIKE '%' || :escapedText || '%' ESCAPE '\'
+                OR tags LIKE '%' || :escapedText || '%' ESCAPE '\'
+                OR checklist LIKE '%' || :escapedText || '%' ESCAPE '\')
+          AND (:escapedTag = '' OR tags LIKE '%' || :escapedTag || '%' ESCAPE '\')
           AND isDraft = 0
           AND hidden = 0
           AND (:archived = -1 OR archived = :archived)
@@ -49,13 +49,27 @@ interface AndroidNoteDao : NoteDao {
         LIMIT :limit
         """
     )
+    suspend fun searchNotesEscaped(
+        escapedText: String,
+        escapedTag: String,
+        archived: Int,
+        trashed: Int,
+        limit: Int
+    ): List<Note>
+
     override suspend fun searchNotes(
         text: String,
         tag: String,
         archived: Int,
         trashed: Int,
         limit: Int
-    ): List<Note>
+    ): List<Note> = searchNotesEscaped(
+        escapedText = escapeLikePattern(text),
+        escapedTag = escapeLikePattern(tag),
+        archived = archived,
+        trashed = trashed,
+        limit = limit
+    )
 
     @Query("SELECT * FROM notes WHERE isDraft = 1 AND trashedAt IS NULL ORDER BY COALESCE(draftSavedAt, updatedAt) DESC")
     override fun getDrafts(): Flow<List<Note>>
@@ -208,10 +222,10 @@ interface AndroidTaskDao : TaskDao {
     @Query(
         """
         SELECT * FROM tasks
-        WHERE (:text = ''
-                OR title LIKE '%' || :text || '%'
-                OR notes LIKE '%' || :text || '%'
-                OR subtasks LIKE '%' || :text || '%')
+        WHERE (:escapedText = ''
+                OR title LIKE '%' || :escapedText || '%' ESCAPE '\'
+                OR notes LIKE '%' || :escapedText || '%' ESCAPE '\'
+                OR subtasks LIKE '%' || :escapedText || '%' ESCAPE '\')
           AND isDraft = 0
           AND hidden = 0
           AND (:done = -1 OR isDone = :done)
@@ -225,6 +239,16 @@ interface AndroidTaskDao : TaskDao {
         LIMIT :limit
         """
     )
+    suspend fun searchTasksEscaped(
+        escapedText: String,
+        done: Int,
+        trashed: Int,
+        minPriority: Int,
+        dueBefore: Long,
+        dueAfter: Long,
+        limit: Int
+    ): List<Task>
+
     override suspend fun searchTasks(
         text: String,
         done: Int,
@@ -233,7 +257,15 @@ interface AndroidTaskDao : TaskDao {
         dueBefore: Long,
         dueAfter: Long,
         limit: Int
-    ): List<Task>
+    ): List<Task> = searchTasksEscaped(
+        escapedText = escapeLikePattern(text),
+        done = done,
+        trashed = trashed,
+        minPriority = minPriority,
+        dueBefore = dueBefore,
+        dueAfter = dueAfter,
+        limit = limit
+    )
 
     @Query("SELECT * FROM tasks WHERE isDone = 0 AND trashedAt IS NULL AND isDraft = 0 AND hidden = 0 ORDER BY createdAt DESC")
     override fun getActive(): Flow<List<Task>>

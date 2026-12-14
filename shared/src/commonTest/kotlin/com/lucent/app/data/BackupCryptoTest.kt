@@ -8,6 +8,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
+import okio.Buffer
+import okio.buffer
+import okio.use
 
 class BackupCryptoTest {
 
@@ -144,7 +147,7 @@ class BackupCryptoTest {
         assertTrue(BackupCrypto.looksEncrypted(blob))
         val header = BackupCrypto.readHeader(blob)
         assertNotNull(header)
-        assertEquals(BackupCrypto.VERSION_MULTI_PASSWORD, header.version)
+        assertEquals(BackupCrypto.VERSION_AUTH_HEADER, header.version)
         assertEquals(BackupCrypto.Mode.PASSWORD, header.mode)
         assertTrue(header.needsPassword)
         assertFalse(header.hasRecovery)
@@ -198,5 +201,98 @@ class BackupCryptoTest {
 
         assertNull(BackupCrypto.decryptWithAnswer(blob, "Ursa Major"))
         assertNull(BackupCrypto.decryptWithAnswer(blob, ""))
+    }
+
+    @Test
+    fun v4SinglePasswordHeaderTamperingIsRejected() {
+        val env = BackupRecovery.create("Your favorite constellation?", "Orion", "secret-pw")
+        assertNotNull(env)
+        val blob = BackupCrypto.encrypt(payload, password = "secret-pw", recovery = env)
+        val header = BackupCrypto.readHeader(blob)
+        assertNotNull(header)
+        assertEquals(BackupCrypto.VERSION_AUTH_HEADER, header.version)
+
+        val needle = "constellation".encodeToByteArray()
+        var idx = -1
+        for (i in 0..(header.byteLength - needle.size)) {
+            var matched = true
+            for (j in needle.indices) {
+                if (blob[i + j] != needle[j]) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) {
+                idx = i
+                break
+            }
+        }
+        assertTrue(idx >= 0)
+        val tampered = blob.copyOf()
+        tampered[idx] = 'C'.code.toByte()
+
+        assertFailsWith<BackupCrypto.WrongPasswordException> {
+            BackupCrypto.decrypt(tampered, "secret-pw")
+        }
+    }
+
+    @Test
+    fun v4MultiPasswordHeaderTamperingIsRejected() {
+        val blob = BackupCrypto.encryptMultiPassword(payload, listOf("alpha-1234", "beta-5678"))
+        val header = BackupCrypto.readHeader(blob)
+        assertNotNull(header)
+        assertEquals(BackupCrypto.VERSION_AUTH_HEADER, header.version)
+
+        val tampered = blob.copyOf()
+        val slotBytePos = header.byteLength - 5
+        tampered[slotBytePos] = (tampered[slotBytePos].toInt() xor 0x01).toByte()
+
+        assertFailsWith<BackupCrypto.WrongPasswordException> {
+            BackupCrypto.decrypt(tampered, "alpha-1234")
+        }
+    }
+
+    @Test
+    fun v1AndV3LegacyPayloadsRemainDecryptable() {
+        val salt = ByteArray(16) { (it + 3).toByte() }
+        val v1Key = pbkdf2Sha256("legacy-v1-pw".toCharArray(), salt, BackupCrypto.PASSWORD_ITERATIONS, 256)
+        val v1Buf = Buffer()
+        v1Buf.write("LCNTBAK1".encodeToByteArray())
+        v1Buf.writeByte(1)
+        v1Buf.writeByte(BackupCrypto.Mode.PASSWORD.id.toInt())
+        v1Buf.writeInt(BackupCrypto.PASSWORD_ITERATIONS)
+        v1Buf.write(salt)
+        FileCrypto.encryptingSink(v1Buf, v1Key).buffer().use { it.write(payload) }
+        val v1Decrypted = BackupCrypto.decrypt(v1Buf.readByteArray(), "legacy-v1-pw")
+        assertContentEquals(payload, v1Decrypted)
+
+        val dek = secureRandomBytes(32)
+        val slotIv = ByteArray(12) { (it + 7).toByte() }
+        val slotKek = pbkdf2Sha256("legacy-v3-pw".toCharArray(), salt, BackupCrypto.PASSWORD_ITERATIONS, 256)
+        val wrappedDek = aesGcmEncrypt(slotKek, slotIv, dek, null)
+        val v3Buf = Buffer()
+        v3Buf.write("LCNTBAK1".encodeToByteArray())
+        v3Buf.writeByte(BackupCrypto.VERSION_MULTI_PASSWORD.toInt())
+        v3Buf.writeByte(BackupCrypto.Mode.PASSWORD.id.toInt())
+        v3Buf.writeByte(1)
+        v3Buf.write(salt)
+        v3Buf.writeInt(BackupCrypto.PASSWORD_ITERATIONS)
+        v3Buf.write(slotIv)
+        v3Buf.writeInt(wrappedDek.size)
+        v3Buf.write(wrappedDek)
+        v3Buf.writeInt(0)
+        FileCrypto.encryptingSink(v3Buf, dek).buffer().use { it.write(payload) }
+        val v3Decrypted = BackupCrypto.decrypt(v3Buf.readByteArray(), "legacy-v3-pw")
+        assertContentEquals(payload, v3Decrypted)
+    }
+
+    @Test
+    fun userKeyRecoveryRoundTripsAndRejectsWrongPassphrase() {
+        val raw = secureRandomBytes(32)
+        val wrapped = UserKeyRecovery.wrap("vault-recovery-pass", raw)
+        assertTrue(UserKeyRecovery.isUserWrapped(wrapped))
+        assertContentEquals(raw, UserKeyRecovery.unwrap("vault-recovery-pass", wrapped))
+        assertNull(UserKeyRecovery.unwrap("wrong-passphrase", wrapped))
+        assertNull(UserKeyRecovery.unwrap("", wrapped))
     }
 }

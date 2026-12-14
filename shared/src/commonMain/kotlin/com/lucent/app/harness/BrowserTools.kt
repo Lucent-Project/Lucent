@@ -1,5 +1,7 @@
 package com.lucent.app.harness
 
+import com.lucent.app.LucentBuild
+import com.lucent.app.network.SharedHttp
 import com.lucent.app.network.ToolExecResult
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -72,6 +74,13 @@ object HtmlText {
         }
     }
 
+    private fun codePointToString(cp: Int): String? {
+        if (cp < 0 || cp > 0x10FFFF || cp in 0xD800..0xDFFF) return null
+        if (cp <= 0xFFFF) return cp.toChar().toString()
+        val v = cp - 0x10000
+        return charArrayOf(((v ushr 10) + 0xD800).toChar(), ((v and 0x3FF) + 0xDC00).toChar()).concatToString()
+    }
+
     fun clean(value: String): String {
         var out = value
         val named = mapOf(
@@ -81,10 +90,10 @@ object HtmlText {
         )
         named.forEach { (entity, replacement) -> out = out.replace(entity, replacement) }
         out = out.replace(Regex("&#x([0-9a-fA-F]+);")) { match ->
-            match.groupValues[1].toIntOrNull(16)?.let { String(Character.toChars(it)) } ?: ""
+            match.groupValues[1].toIntOrNull(16)?.let { codePointToString(it) } ?: ""
         }
         out = out.replace(Regex("&#(\\d+);")) { match ->
-            match.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) } ?: ""
+            match.groupValues[1].toIntOrNull()?.let { codePointToString(it) } ?: ""
         }
         return out
     }
@@ -94,14 +103,10 @@ object BrowserTools : HarnessGroupTools {
 
     override val group = HarnessGroup.BROWSER
 
-    private const val AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36 Lucent/3.1.3"
+    private val AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36 Lucent/${LucentBuild.VERSION}"
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(java.time.Duration.ofSeconds(30))
-            .readTimeout(java.time.Duration.ofSeconds(60))
-            .followRedirects(true)
-            .build()
+        SharedHttp.untrustedClient(connectSeconds = 30L, readSeconds = 60L, followRedirects = true)
     }
 
     override val tools: List<HarnessTool> = listOf(

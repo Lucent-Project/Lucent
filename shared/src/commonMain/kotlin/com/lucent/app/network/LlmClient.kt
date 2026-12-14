@@ -13,12 +13,14 @@ data class ToolAcc(var id: String = "", var name: String = "", val args: StringB
 
 object LlmClient {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(java.time.Duration.ofSeconds(30))
-        .readTimeout(java.time.Duration.ofSeconds(120))
-        .callTimeout(java.time.Duration.ofSeconds(180))
-        .retryOnConnectionFailure(true)
-        .build()
+    private val client by lazy {
+        SharedHttp.client(
+            connectSeconds = 30L,
+            readSeconds = 120L,
+            callSeconds = 180L,
+            retryOnConnectionFailure = true
+        )
+    }
 
     private val JSON = "application/json; charset=utf-8".toMediaType()
 
@@ -27,13 +29,7 @@ object LlmClient {
 
     private fun isTransientNetwork(t: Throwable): Boolean {
         val e = if (t is ApiNetworkException) (t.cause ?: t) else t
-        return when (e) {
-            is okio.IOException,
-            is okio.IOException,
-            is okio.IOException,
-            is okio.IOException -> true
-            else -> false
-        }
+        return e is okio.IOException
     }
 
     suspend fun fetchModels(baseUrl: String, spec: ApiSpec, apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
@@ -42,19 +38,20 @@ object LlmClient {
             val url = adapter.modelsUrl(baseUrl)
             val requestBuilder = Request.Builder().url(url).get()
             adapter.addAuthHeaders(requestBuilder, apiKey)
-            val response = client.newCall(requestBuilder.build()).execute()
-            val bodyStr = response.body?.string() ?: ""
-            if (!response.isSuccessful) return@withContext Result.failure(Exception("HTTP ${response.code}: $bodyStr"))
-            val json = Json.parseToJsonElement(bodyStr).jsonObject
-            val dataArray = json["data"]?.jsonArray ?: json["models"]?.jsonArray ?: buildJsonArray {}
-            val ids = mutableListOf<String>()
-            for (i in 0 until dataArray.size) {
-                val item = dataArray[i].jsonObject
-                var id = item["id"]?.jsonPrimitive?.content ?: item["name"]?.jsonPrimitive?.content ?: ""
-                if (spec == ApiSpec.GOOGLE) id = id.removePrefix("models/")
-                if (id.isNotBlank()) ids.add(id)
+            client.newCall(requestBuilder.build()).execute().use { response ->
+                val bodyStr = response.body?.string() ?: ""
+                if (!response.isSuccessful) return@withContext Result.failure(Exception("HTTP ${response.code}: $bodyStr"))
+                val json = Json.parseToJsonElement(bodyStr).jsonObject
+                val dataArray = json["data"]?.jsonArray ?: json["models"]?.jsonArray ?: buildJsonArray {}
+                val ids = mutableListOf<String>()
+                for (i in 0 until dataArray.size) {
+                    val item = dataArray[i].jsonObject
+                    var id = item["id"]?.jsonPrimitive?.content ?: item["name"]?.jsonPrimitive?.content ?: ""
+                    if (spec == ApiSpec.GOOGLE) id = id.removePrefix("models/")
+                    if (id.isNotBlank()) ids.add(id)
+                }
+                Result.success(ids)
             }
-            Result.success(ids)
         } catch (e: Exception) {
             Result.failure(e)
         }

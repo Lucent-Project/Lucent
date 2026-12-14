@@ -72,10 +72,21 @@ class HarnessWorkspaceTest {
         try {
             assertTrue(Workspace.blocked("/system/bin/sh"))
             assertTrue(Workspace.blocked("/data/data/com.other.app/files"))
+            assertTrue(Workspace.blocked("/data/user/0/com.other.app/files"))
             assertFalse(Workspace.blocked("/storage/emulated/0/Documents/Lucent"))
         } finally {
             HarnessRuntime.android = previous
         }
+    }
+
+    @Test
+    fun protectedLucentDataPathsAreRefused() = withSandbox { root ->
+        val files = File(root, "files")
+        assertTrue(Workspace.blocked(File(files, "keys/data.key").path))
+        assertTrue(Workspace.blocked(File(files, "databases/lucent.db").path))
+        assertTrue(Workspace.blocked(File(files, "datastore/settings.preferences_pb").path))
+        assertTrue(Workspace.blocked(File(files, "lucent_settings.json").path))
+        assertFalse(Workspace.blocked(File(HarnessRuntime.workspacePath(), "notes/lucent.db.bak").path))
     }
 
     @Test

@@ -26,23 +26,22 @@ class SubAgent internal constructor(
     internal val transcript = mutableListOf<String>()
     internal var job: Job? = null
 
-    private val instructionQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val inboxLock = Any()
+    private val instructionQueue = ArrayDeque<String>()
 
-    val inbox: List<String> get() = instructionQueue.toList()
+    val inbox: List<String> get() = synchronized(inboxLock) { instructionQueue.toList() }
 
     fun instruct(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        instructionQueue.add(clean)
+        synchronized(inboxLock) { instructionQueue.addLast(clean) }
     }
 
-    internal fun drainInbox(): List<String> {
-        val out = mutableListOf<String>()
-        while (true) {
-            val next = instructionQueue.poll() ?: break
-            out.add(next)
-        }
-        return out
+    internal fun drainInbox(): List<String> = synchronized(inboxLock) {
+        if (instructionQueue.isEmpty()) return emptyList()
+        val out = instructionQueue.toList()
+        instructionQueue.clear()
+        out
     }
 
     fun transcriptLines(): List<String> = transcript.toList()

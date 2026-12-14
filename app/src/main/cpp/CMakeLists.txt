@@ -65,6 +65,7 @@ endif()
 
 if (ANDROID_ABI STREQUAL "arm64-v8a")
     set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "" FORCE)
+    set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
 endif()
 
 FetchContent_MakeAvailable(llama_cpp)

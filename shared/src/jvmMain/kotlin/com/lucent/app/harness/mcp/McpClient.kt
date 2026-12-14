@@ -3,13 +3,13 @@ package com.lucent.app.harness.mcp
 import com.lucent.app.LucentBuild
 import com.lucent.app.harness.HarnessRuntime
 import com.lucent.app.harness.McpServer
+import com.lucent.app.network.SharedHttp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.serialization.json.*
@@ -20,7 +20,6 @@ import java.io.OutputStreamWriter
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 fun mcpCommandLine(server: McpServer): List<String> {
@@ -76,13 +75,15 @@ private class HttpTransport : McpTransport {
 
     private val json = "application/json; charset=utf-8".toMediaType()
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS)
-        .writeTimeout(TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS)
-        .callTimeout(TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val client by lazy {
+        SharedHttp.client(
+            connectSeconds = 20L,
+            readSeconds = TIMEOUT_SECONDS.toLong(),
+            writeSeconds = TIMEOUT_SECONDS.toLong(),
+            callSeconds = TIMEOUT_SECONDS.toLong(),
+            retryOnConnectionFailure = true
+        )
+    }
 
     private val sessions = ConcurrentHashMap<String, String>()
     private val ready = ConcurrentHashMap<String, Boolean>()

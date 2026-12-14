@@ -1,6 +1,7 @@
 package com.lucent.app.data
 
 import com.lucent.app.LucentBuild
+import com.lucent.app.network.SharedHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -54,10 +55,7 @@ object UpdateChecker {
     const val GITHUB_LATEST_URL = "https://api.github.com/repos/Lucent-Project/Lucent/releases/latest"
 
     internal val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(java.time.Duration.ofSeconds(20))
-            .readTimeout(java.time.Duration.ofSeconds(30))
-            .build()
+        SharedHttp.client(connectSeconds = 20L, readSeconds = 30L)
     }
 
     fun parseVersion(text: String): List<Int>? {
@@ -139,11 +137,11 @@ object UpdateChecker {
     }
 
     private suspend fun fetchJson(url: String, timeoutSeconds: Long = 20): JsonObject? = withContext(Dispatchers.IO) {
-        val httpClient = client.newBuilder()
-            .callTimeout(java.time.Duration.ofSeconds(timeoutSeconds))
-            .connectTimeout(java.time.Duration.ofSeconds(timeoutSeconds))
-            .readTimeout(java.time.Duration.ofSeconds(timeoutSeconds))
-            .build()
+        val httpClient = SharedHttp.client(
+            connectSeconds = timeoutSeconds,
+            readSeconds = timeoutSeconds,
+            callSeconds = timeoutSeconds
+        )
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/vnd.github+json")

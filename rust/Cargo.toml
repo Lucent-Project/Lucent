@@ -2,8 +2,9 @@
 name = "lucent_native"
 version = "0.1.0"
 edition = "2021"
-description = "Performance-critical primitives for Lucent: PBKDF2 / AES-GCM and the background-animation frame math, exposed over JNI. Byte-for-byte and value-for-value identical to the Kotlin implementations they accelerate."
+description = "Performance-critical and secret-handling primitives for Lucent: zeroized PBKDF2 / AES-GCM and background-animation frame math exposed over JNI, matching the Kotlin fallbacks."
 license = "MIT"
+repository = "https://github.com/Lucent-Project/Lucent"
 
 [lib]
 name = "lucent_native"

@@ -13,6 +13,11 @@ object BackupCrypto {
     private const val VERSION: Byte = 1
     private const val VERSION_WITH_RECOVERY: Byte = 2
     const val VERSION_MULTI_PASSWORD: Byte = 3
+    const val VERSION_AUTH_HEADER: Byte = 4
+
+    private const val HEADER_KIND_SINGLE: Byte = 0
+    private const val HEADER_KIND_SLOTS: Byte = 1
+    private val V4_SLOT_AAD = "lucent-backup-slot-v4".encodeToByteArray()
 
     private const val SALT_LEN = 16
     private const val KEY_BITS = 256
@@ -63,7 +68,8 @@ object BackupCrypto {
         val recovery: BackupRecovery.Envelope? = null,
         val byteLength: Int = HEADER_LEN,
         val version: Byte = VERSION,
-        val slots: List<Slot> = emptyList()
+        val slots: List<Slot> = emptyList(),
+        val headerBytes: ByteArray = ByteArray(0)
     ) {
         val needsPassword: Boolean get() = mode == Mode.PASSWORD
 
@@ -75,7 +81,7 @@ object BackupCrypto {
             return mode == other.mode && iterations == other.iterations &&
                 salt.contentEquals(other.salt) && recovery == other.recovery &&
                 byteLength == other.byteLength && version == other.version &&
-                slots == other.slots
+                slots == other.slots && headerBytes.contentEquals(other.headerBytes)
         }
 
         override fun hashCode(): Int {
@@ -84,6 +90,7 @@ object BackupCrypto {
             h = h * 31 + byteLength
             h = h * 31 + version
             h = h * 31 + slots.hashCode()
+            h = h * 31 + headerBytes.contentHashCode()
             return h
         }
     }
@@ -92,83 +99,130 @@ object BackupCrypto {
     fun looksEncrypted(bytes: ByteArray): Boolean =
         bytes.size >= HEADER_LEN && bytes.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)
 
-    fun readHeader(bytes: ByteArray): Header? {
-        if (!looksEncrypted(bytes)) return null
-        val version = bytes[MAGIC.size]
-        if (version != VERSION && version != VERSION_WITH_RECOVERY && version != VERSION_MULTI_PASSWORD) return null
-        val mode = Mode.fromId(bytes[MAGIC.size + 1]) ?: return null
-        if (version == VERSION_MULTI_PASSWORD) {
-            if (mode != Mode.PASSWORD) return null
-            if (bytes.size < MAGIC.size + 3) return null
-            val slotCount = bytes[MAGIC.size + 2].toInt() and 0xFF
-            if (slotCount !in 1..3) return null
-            var p = MAGIC.size + 3
-            val slots = mutableListOf<Slot>()
-            for (i in 0 until slotCount) {
-                if (bytes.size < p + SALT_LEN + 4 + 12 + 4) return null
-                val salt = bytes.copyOfRange(p, p + SALT_LEN)
-                p += SALT_LEN
-                val iter = ((bytes[p].toInt() and 0xFF) shl 24) or
-                    ((bytes[p + 1].toInt() and 0xFF) shl 16) or
-                    ((bytes[p + 2].toInt() and 0xFF) shl 8) or
-                    (bytes[p + 3].toInt() and 0xFF)
-                p += 4
-                if (iter <= 0) return null
-                val iv = bytes.copyOfRange(p, p + 12)
-                p += 12
-                val wrappedLen = ((bytes[p].toInt() and 0xFF) shl 24) or
-                    ((bytes[p + 1].toInt() and 0xFF) shl 16) or
-                    ((bytes[p + 2].toInt() and 0xFF) shl 8) or
-                    (bytes[p + 3].toInt() and 0xFF)
-                p += 4
-                if (wrappedLen <= 0 || bytes.size < p + wrappedLen) return null
-                val wrapped = bytes.copyOfRange(p, p + wrappedLen)
-                p += wrappedLen
-                slots.add(Slot(salt, iter, iv, wrapped))
-            }
-            if (bytes.size < p + 4) return null
-            val envLen = ((bytes[p].toInt() and 0xFF) shl 24) or
-                ((bytes[p + 1].toInt() and 0xFF) shl 16) or
-                ((bytes[p + 2].toInt() and 0xFF) shl 8) or
-                (bytes[p + 3].toInt() and 0xFF)
-            p += 4
-            if (envLen < 0 || bytes.size < p + envLen) return null
-            val envelope = if (envLen == 0) null else BackupRecovery.fromJson(
-                bytes.copyOfRange(p, p + envLen).decodeToString()
-            )
-            val firstSlot = slots.first()
-            return Header(
-                mode = mode,
-                iterations = firstSlot.iterations,
-                salt = firstSlot.salt,
-                recovery = envelope,
-                byteLength = p + envLen,
-                version = version,
-                slots = slots
-            )
-        }
-        var p = MAGIC.size + 2
-        val iterations = ((bytes[p].toInt() and 0xFF) shl 24) or
-            ((bytes[p + 1].toInt() and 0xFF) shl 16) or
-            ((bytes[p + 2].toInt() and 0xFF) shl 8) or
-            (bytes[p + 3].toInt() and 0xFF)
-        p += 4
-        if (iterations <= 0 || bytes.size < p + SALT_LEN) return null
-        val salt = bytes.copyOfRange(p, p + SALT_LEN)
-        p += SALT_LEN
-        if (version == VERSION) return Header(mode, iterations, salt, version = version)
+    private fun readIntBe(bytes: ByteArray, offset: Int): Int =
+        ((bytes[offset].toInt() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+            (bytes[offset + 3].toInt() and 0xFF)
 
+    private fun readSlotsHeader(bytes: ByteArray, startOffset: Int, mode: Mode, version: Byte): Header? {
+        if (mode != Mode.PASSWORD) return null
+        if (bytes.size < startOffset + 1) return null
+        val slotCount = bytes[startOffset].toInt() and 0xFF
+        if (slotCount !in 1..3) return null
+        var p = startOffset + 1
+        val slots = mutableListOf<Slot>()
+        for (i in 0 until slotCount) {
+            if (bytes.size < p + SALT_LEN + 4 + 12 + 4) return null
+            val salt = bytes.copyOfRange(p, p + SALT_LEN)
+            p += SALT_LEN
+            val iter = readIntBe(bytes, p)
+            p += 4
+            if (iter <= 0) return null
+            val iv = bytes.copyOfRange(p, p + 12)
+            p += 12
+            val wrappedLen = readIntBe(bytes, p)
+            p += 4
+            if (wrappedLen <= 0 || bytes.size < p + wrappedLen) return null
+            val wrapped = bytes.copyOfRange(p, p + wrappedLen)
+            p += wrappedLen
+            slots.add(Slot(salt, iter, iv, wrapped))
+        }
         if (bytes.size < p + 4) return null
-        val envLen = ((bytes[p].toInt() and 0xFF) shl 24) or
-            ((bytes[p + 1].toInt() and 0xFF) shl 16) or
-            ((bytes[p + 2].toInt() and 0xFF) shl 8) or
-            (bytes[p + 3].toInt() and 0xFF)
+        val envLen = readIntBe(bytes, p)
         p += 4
         if (envLen < 0 || bytes.size < p + envLen) return null
         val envelope = if (envLen == 0) null else BackupRecovery.fromJson(
             bytes.copyOfRange(p, p + envLen).decodeToString()
         )
-        return Header(mode, iterations, salt, envelope, p + envLen, version = version)
+        val totalLen = p + envLen
+        val firstSlot = slots.first()
+        return Header(
+            mode = mode,
+            iterations = firstSlot.iterations,
+            salt = firstSlot.salt,
+            recovery = envelope,
+            byteLength = totalLen,
+            version = version,
+            slots = slots,
+            headerBytes = bytes.copyOfRange(0, totalLen)
+        )
+    }
+
+    fun readHeader(bytes: ByteArray): Header? {
+        if (!looksEncrypted(bytes)) return null
+        val version = bytes[MAGIC.size]
+        if (version != VERSION && version != VERSION_WITH_RECOVERY &&
+            version != VERSION_MULTI_PASSWORD && version != VERSION_AUTH_HEADER
+        ) return null
+        val mode = Mode.fromId(bytes[MAGIC.size + 1]) ?: return null
+        if (version == VERSION_MULTI_PASSWORD) {
+            return readSlotsHeader(bytes, MAGIC.size + 2, mode, version)
+        }
+        if (version == VERSION_AUTH_HEADER) {
+            if (bytes.size < MAGIC.size + 3) return null
+            val kind = bytes[MAGIC.size + 2]
+            if (kind == HEADER_KIND_SLOTS) {
+                return readSlotsHeader(bytes, MAGIC.size + 3, mode, version)
+            }
+            if (kind != HEADER_KIND_SINGLE) return null
+            var p = MAGIC.size + 3
+            if (bytes.size < p + 4 + SALT_LEN + 4) return null
+            val iterations = readIntBe(bytes, p)
+            p += 4
+            if (iterations <= 0) return null
+            val salt = bytes.copyOfRange(p, p + SALT_LEN)
+            p += SALT_LEN
+            val envLen = readIntBe(bytes, p)
+            p += 4
+            if (envLen < 0 || bytes.size < p + envLen) return null
+            val envelope = if (envLen == 0) null else BackupRecovery.fromJson(
+                bytes.copyOfRange(p, p + envLen).decodeToString()
+            )
+            val totalLen = p + envLen
+            return Header(
+                mode = mode,
+                iterations = iterations,
+                salt = salt,
+                recovery = envelope,
+                byteLength = totalLen,
+                version = version,
+                headerBytes = bytes.copyOfRange(0, totalLen)
+            )
+        }
+        var p = MAGIC.size + 2
+        val iterations = readIntBe(bytes, p)
+        p += 4
+        if (iterations <= 0 || bytes.size < p + SALT_LEN) return null
+        val salt = bytes.copyOfRange(p, p + SALT_LEN)
+        p += SALT_LEN
+        if (version == VERSION) {
+            return Header(
+                mode = mode,
+                iterations = iterations,
+                salt = salt,
+                version = version,
+                headerBytes = bytes.copyOfRange(0, HEADER_LEN)
+            )
+        }
+
+        if (bytes.size < p + 4) return null
+        val envLen = readIntBe(bytes, p)
+        p += 4
+        if (envLen < 0 || bytes.size < p + envLen) return null
+        val envelope = if (envLen == 0) null else BackupRecovery.fromJson(
+            bytes.copyOfRange(p, p + envLen).decodeToString()
+        )
+        val totalLen = p + envLen
+        return Header(
+            mode = mode,
+            iterations = iterations,
+            salt = salt,
+            recovery = envelope,
+            byteLength = totalLen,
+            version = version,
+            headerBytes = bytes.copyOfRange(0, totalLen)
+        )
     }
 
     private fun deriveKey(passphrase: CharArray, salt: ByteArray, iterations: Int): ByteArray {
@@ -184,10 +238,11 @@ object BackupCrypto {
     }
 
     private fun unwrapDekWithPassword(header: Header, password: String): ByteArray? {
+        val slotAad = if (header.version == VERSION_AUTH_HEADER) V4_SLOT_AAD else null
         for (slot in header.slots) {
             try {
                 val kek = deriveKey(password.toCharArray(), slot.salt, slot.iterations)
-                return aesGcmDecrypt(kek, slot.iv, slot.wrapped)
+                return aesGcmDecrypt(kek, slot.iv, slot.wrapped, slotAad)
             } catch (_: Throwable) {
             }
         }
@@ -207,20 +262,27 @@ object BackupCrypto {
         val envelopeBytes = envelope
             ?.let { BackupRecovery.toJson(it).encodeToByteArray() }
 
-        val buffered = sink.buffer()
-        buffered.write(MAGIC)
-        buffered.writeByte(if (envelopeBytes != null) VERSION_WITH_RECOVERY.toInt() else VERSION.toInt())
-        buffered.writeByte(mode.id.toInt())
-        buffered.writeInt(iterations)
-        buffered.write(salt)
+        val headerBuf = Buffer()
+        headerBuf.write(MAGIC)
+        headerBuf.writeByte(VERSION_AUTH_HEADER.toInt())
+        headerBuf.writeByte(mode.id.toInt())
+        headerBuf.writeByte(HEADER_KIND_SINGLE.toInt())
+        headerBuf.writeInt(iterations)
+        headerBuf.write(salt)
         if (envelopeBytes != null) {
-            buffered.writeInt(envelopeBytes.size)
-            buffered.write(envelopeBytes)
+            headerBuf.writeInt(envelopeBytes.size)
+            headerBuf.write(envelopeBytes)
+        } else {
+            headerBuf.writeInt(0)
         }
+        val headerBytes = headerBuf.readByteArray()
+
+        val buffered = sink.buffer()
+        buffered.write(headerBytes)
         buffered.flush()
 
         val key = keyFor(Header(mode, iterations, salt), password)
-        return FileCrypto.encryptingSink(sink, key)
+        return FileCrypto.encryptingSink(sink, key, headerBytes)
     }
 
     fun encrypt(
@@ -245,33 +307,38 @@ object BackupCrypto {
 
         val envelopeBytes = recovery?.let { BackupRecovery.toJson(it).encodeToByteArray() }
 
-        val buffered = sink.buffer()
-        buffered.write(MAGIC)
-        buffered.writeByte(VERSION_MULTI_PASSWORD.toInt())
-        buffered.writeByte(Mode.PASSWORD.id.toInt())
-        buffered.writeByte(validPasswords.size)
+        val headerBuf = Buffer()
+        headerBuf.write(MAGIC)
+        headerBuf.writeByte(VERSION_AUTH_HEADER.toInt())
+        headerBuf.writeByte(Mode.PASSWORD.id.toInt())
+        headerBuf.writeByte(HEADER_KIND_SLOTS.toInt())
+        headerBuf.writeByte(validPasswords.size)
 
         for (password in validPasswords) {
             val salt = secureRandomBytes(SALT_LEN)
             val iv = secureRandomBytes(12)
             val kek = deriveKey(password.toCharArray(), salt, PASSWORD_ITERATIONS)
-            val wrapped = aesGcmEncrypt(kek, iv, dek)
-            buffered.write(salt)
-            buffered.writeInt(PASSWORD_ITERATIONS)
-            buffered.write(iv)
-            buffered.writeInt(wrapped.size)
-            buffered.write(wrapped)
+            val wrapped = aesGcmEncrypt(kek, iv, dek, V4_SLOT_AAD)
+            headerBuf.write(salt)
+            headerBuf.writeInt(PASSWORD_ITERATIONS)
+            headerBuf.write(iv)
+            headerBuf.writeInt(wrapped.size)
+            headerBuf.write(wrapped)
         }
 
         if (envelopeBytes != null) {
-            buffered.writeInt(envelopeBytes.size)
-            buffered.write(envelopeBytes)
+            headerBuf.writeInt(envelopeBytes.size)
+            headerBuf.write(envelopeBytes)
         } else {
-            buffered.writeInt(0)
+            headerBuf.writeInt(0)
         }
+        val headerBytes = headerBuf.readByteArray()
+
+        val buffered = sink.buffer()
+        buffered.write(headerBytes)
         buffered.flush()
 
-        return FileCrypto.encryptingSink(sink, dek)
+        return FileCrypto.encryptingSink(sink, dek, headerBytes)
     }
 
     fun encryptMultiPassword(
@@ -285,18 +352,22 @@ object BackupCrypto {
         return buffer.readByteArray()
     }
 
+    private fun streamAadFor(header: Header): ByteArray =
+        if (header.version == VERSION_AUTH_HEADER) header.headerBytes else ByteArray(0)
+
     fun decrypt(bytes: ByteArray, password: String?): ByteArray {
         val header = readHeader(bytes) ?: throw IOException("Not a Lucent backup")
         if (header.needsPassword && password.isNullOrEmpty()) throw WrongPasswordException()
+        val streamAad = streamAadFor(header)
 
-        if (header.version == VERSION_MULTI_PASSWORD) {
+        if (header.slots.isNotEmpty()) {
             val key = unwrapDekWithPassword(header, password!!)
                 ?: throw WrongPasswordException()
             val sourceBuffer = Buffer().write(bytes)
             sourceBuffer.skip(header.byteLength.toLong())
 
             return try {
-                FileCrypto.decryptingSource(sourceBuffer, key).buffer().use { it.readByteArray() }
+                FileCrypto.decryptingSource(sourceBuffer, key, streamAad).buffer().use { it.readByteArray() }
             } catch (t: Throwable) {
                 throw WrongPasswordException()
             }
@@ -307,7 +378,7 @@ object BackupCrypto {
         sourceBuffer.skip(header.byteLength.toLong())
 
         return try {
-            FileCrypto.decryptingSource(sourceBuffer, key).buffer().use { it.readByteArray() }
+            FileCrypto.decryptingSource(sourceBuffer, key, streamAad).buffer().use { it.readByteArray() }
         } catch (t: Throwable) {
             if (header.needsPassword) throw WrongPasswordException() else throw IOException("Backup file is damaged", t)
         }
@@ -316,12 +387,13 @@ object BackupCrypto {
     fun decryptWithAnswer(bytes: ByteArray, answer: String): ByteArray? {
         val header = readHeader(bytes) ?: return null
         val envelope = header.recovery ?: return null
-        if (header.version == VERSION_MULTI_PASSWORD) {
+        val streamAad = streamAadFor(header)
+        if (header.slots.isNotEmpty()) {
             val dek = BackupRecovery.recoverKey(envelope, answer) ?: return null
             val sourceBuffer = Buffer().write(bytes)
             sourceBuffer.skip(header.byteLength.toLong())
             return try {
-                FileCrypto.decryptingSource(sourceBuffer, dek).buffer().use { it.readByteArray() }
+                FileCrypto.decryptingSource(sourceBuffer, dek, streamAad).buffer().use { it.readByteArray() }
             } catch (_: Throwable) {
                 null
             }
@@ -337,23 +409,23 @@ object BackupCrypto {
 
     fun decryptingSource(source: Source, header: Header, password: String?): Source {
         if (header.needsPassword && password.isNullOrEmpty()) throw WrongPasswordException()
-        val key = if (header.version == VERSION_MULTI_PASSWORD) {
+        val key = if (header.slots.isNotEmpty()) {
             unwrapDekWithPassword(header, password!!) ?: throw WrongPasswordException()
         } else {
             keyFor(header, password)
         }
-        return FileCrypto.decryptingSource(source, key)
+        return FileCrypto.decryptingSource(source, key, streamAadFor(header))
     }
 
     fun decryptingSourceWithAnswer(source: Source, header: Header, answer: String): Source {
         val envelope = header.recovery ?: throw WrongPasswordException()
-        val key = if (header.version == VERSION_MULTI_PASSWORD) {
+        val key = if (header.slots.isNotEmpty()) {
             BackupRecovery.recoverKey(envelope, answer) ?: throw WrongPasswordException()
         } else {
             val pw = BackupRecovery.recover(envelope, answer) ?: throw WrongPasswordException()
             keyFor(header, pw)
         }
-        return FileCrypto.decryptingSource(source, key)
+        return FileCrypto.decryptingSource(source, key, streamAadFor(header))
     }
 
     class WrongPasswordException : IOException("Wrong backup password")

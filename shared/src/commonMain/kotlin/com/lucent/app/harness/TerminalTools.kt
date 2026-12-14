@@ -31,8 +31,13 @@ class HarnessJobHandle internal constructor(val job: HarnessJob) {
     val finished: Boolean get() = outcome != null || failure.isNotEmpty()
 
     fun render(withOutput: Boolean): String {
+        val dt = kotlinx.datetime.Instant.fromEpochMilliseconds(job.startedAt)
+            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+        val started = "${dt.year.toString().padStart(4, '0')}-${dt.monthNumber.toString().padStart(2, '0')}-" +
+            "${dt.dayOfMonth.toString().padStart(2, '0')} " +
+            "${dt.hour.toString().padStart(2, '0')}:${dt.minute.toString().padStart(2, '0')}:${dt.second.toString().padStart(2, '0')}"
         val head = "job ${job.id} — ${if (finished) "finished" else "running"} — ${job.command.take(200)}\n" +
-            "started ${java.util.Date(job.startedAt)}, workdir ${job.workdir}, timeout ${job.timeoutSeconds}s"
+            "started $started, workdir ${job.workdir}, timeout ${job.timeoutSeconds}s"
         if (!withOutput) return head
         val out = outcome
         return when {
@@ -59,7 +64,7 @@ object HarnessJobs {
         val id = "job-${counter.fetchAndIncrement()}"
         val job = HarnessJob(id, command, workdir.toString(), System.currentTimeMillis(), timeoutSeconds)
         val handle = HarnessJobHandle(job)
-        jobs[id] = handle
+        synchronized(jobs) { jobs[id] = handle }
         handle.task = HarnessRuntime.background().launch {
             try {
                 val shell = HarnessRuntime.shell
@@ -75,23 +80,23 @@ object HarnessJobs {
         return handle
     }
 
-    fun get(id: String): HarnessJobHandle? = jobs[id]
+    fun get(id: String): HarnessJobHandle? = synchronized(jobs) { jobs[id] }
 
-    fun list(): List<HarnessJobHandle> = jobs.values.sortedByDescending { it.job.startedAt }
+    fun list(): List<HarnessJobHandle> = synchronized(jobs) { jobs.values.sortedByDescending { it.job.startedAt } }
 
-    fun running(): List<HarnessJobHandle> = jobs.values.filter { !it.finished }
+    fun running(): List<HarnessJobHandle> = synchronized(jobs) { jobs.values.filter { !it.finished } }
 
-    fun runningCount(): Int = jobs.values.count { !it.finished }
+    fun runningCount(): Int = synchronized(jobs) { jobs.values.count { !it.finished } }
 
     fun kill(id: String): Boolean {
-        val handle = jobs[id] ?: return false
+        val handle = synchronized(jobs) { jobs[id] } ?: return false
         handle.task?.cancel()
         handle.failure = if (handle.failure.isEmpty()) "cancelled" else handle.failure
         return true
     }
 
     fun clearFinished() {
-        jobs.entries.removeIf { it.value.finished }
+        synchronized(jobs) { jobs.entries.removeIf { it.value.finished } }
     }
 
     suspend fun waitFor(handle: HarnessJobHandle, seconds: Int) {
@@ -322,7 +327,7 @@ object TerminalTools : HarnessGroupTools {
         val sessions = TerminalSessions.manager.snapshot()
         if (sessions.isEmpty()) return ToolExecResult("No active terminal sessions.")
 
-        val sb = java.lang.StringBuilder()
+        val sb = StringBuilder()
         for (tab in sessions) {
             sb.append("Session ${tab.id} (tab ${tab.number}): state=${tab.value.state}, exitCode=${tab.value.exitCode}\n")
         }

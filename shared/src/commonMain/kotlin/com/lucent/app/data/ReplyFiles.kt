@@ -1,5 +1,6 @@
 package com.lucent.app.data
 
+import com.lucent.app.network.SharedHttp
 import com.lucent.app.platform.PlatformContext
 import kotlin.io.encoding.Base64
 import okhttp3.OkHttpClient
@@ -77,10 +78,7 @@ object ReplyFiles {
         name.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().take(100).ifBlank { "file" }
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(java.time.Duration.ofSeconds(20))
-            .readTimeout(java.time.Duration.ofSeconds(60))
-            .build()
+        SharedHttp.client(connectSeconds = 20L, readSeconds = 60L)
     }
 
     fun fetch(file: ReplyFile): ByteArray? {

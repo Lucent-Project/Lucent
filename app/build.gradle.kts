@@ -260,12 +260,23 @@ val downloadUbuntuRootfs = tasks.register("downloadUbuntuRootfs") {
     }
 }
 
-tasks.named("preBuild") {
-    dependsOn(downloadUbuntuRootfs)
-}
+val bundleUbuntuRootfs = (project.findProperty("lucent.bundleRootfs") as String?)?.toBooleanStrictOrNull() ?: false
 
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
-    dependsOn(downloadUbuntuRootfs)
+if (bundleUbuntuRootfs) {
+    tasks.named("preBuild") {
+        dependsOn(downloadUbuntuRootfs)
+    }
+
+    tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+        dependsOn(downloadUbuntuRootfs)
+    }
+} else {
+    val cleanUnbundledRootfs = tasks.register<Delete>("cleanUnbundledRootfs") {
+        delete(layout.projectDirectory.file("src/main/assets/runtime/ubuntu-rootfs-arm64.tar.xz"))
+    }
+    tasks.named("preBuild") {
+        dependsOn(cleanUnbundledRootfs)
+    }
 }
 
 dependencies {

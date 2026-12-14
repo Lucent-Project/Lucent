@@ -62,7 +62,7 @@ actual object DatabaseEncryption {
         }
     }
 
-    fun ensureReady(context: PlatformContext): String? {
+    fun ensureReady(context: PlatformContext): String {
         val appContext = context.applicationContext
         val dbFile = appContext.getDatabasePath(DB_NAME)
 
@@ -71,11 +71,14 @@ actual object DatabaseEncryption {
             DataKeys.databasePassphrase(appContext)
         } catch (t: Throwable) {
             EncryptionStatus.reportDatabase(
-                EncryptionStatus.State.PLAINTEXT, "SQLCipher unavailable: ${t.message}"
+                EncryptionStatus.State.LOCKED_OUT, "SQLCipher unavailable: ${t.message}"
             )
-            StartupLog.event(appContext, "db: SQLCipher unavailable; opening unencrypted")
-            Log.e(TAG, "SQLCipher unavailable; the database will stay unencrypted", t)
-            return null
+            StartupLog.event(appContext, "db: SQLCipher unavailable (${t.message}); refusing to open unencrypted")
+            Log.e(TAG, "SQLCipher unavailable; refusing to open unencrypted", t)
+            throw IllegalStateException(
+                "Encrypted storage could not be initialized (${t.message}). Lucent refuses to open an unencrypted database.",
+                t
+            )
         }
 
         if (!dbFile.exists()) {
@@ -87,11 +90,13 @@ actual object DatabaseEncryption {
             val migrated = migrateToEncrypted(appContext, dbFile, passphrase)
             if (!migrated) {
                 EncryptionStatus.reportDatabase(
-                    EncryptionStatus.State.PLAINTEXT, "plaintext -> encrypted migration failed"
+                    EncryptionStatus.State.LOCKED_OUT, "plaintext -> encrypted migration failed"
                 )
-                StartupLog.event(appContext, "db: encryption migration failed; opening unencrypted")
-                Log.e(TAG, "Could not encrypt the database; continuing unencrypted")
-                return null
+                StartupLog.event(appContext, "db: encryption migration failed; refusing to open unencrypted")
+                Log.e(TAG, "Could not encrypt the database; refusing to continue unencrypted")
+                throw IllegalStateException(
+                    "The existing unencrypted database could not be encrypted cleanly. Restore from a .lcb backup if needed."
+                )
             }
         }
 

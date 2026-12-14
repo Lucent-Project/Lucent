@@ -6,11 +6,14 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertContentEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerializationException
+import okio.buffer
+import okio.use
 
 class BackupRoundTripTest {
 
@@ -302,6 +305,95 @@ class BackupRoundTripTest {
                 source.contains(".put(\"$key\"") || source.contains("\"$key\""),
                 "settings key '$key' is not written by BackupManifestBuilder — a restore would silently reset it (Working Guide rule 5)"
             )
+        }
+    }
+
+    @Test
+    fun streamingAttachmentsCoverPhotoAndCloudPasswordRoundTrip() = runBlocking {
+        val dir = freshDir()
+        use(dir) {
+            val context = TestContext(dir)
+            val db = DesktopAppDatabase.createForTesting(context)
+            val settings = createSettingsRepository(context)
+
+            val attBytes = ByteArray(8192) { (it % 241).toByte() }
+            val attId = AttachmentStore.importBytes(context, attBytes) ?: error("attachment import failed")
+            val serializedAtts = Attachments.serialize(
+                listOf(Attachment(mime = "application/pdf", data = attId, name = "report.pdf"))
+            )
+            db.noteDao.insert(
+                Note(
+                    title = "Streaming attachment note",
+                    body = "Check attached report",
+                    attachments = serializedAtts,
+                    updatedAt = 1700000010000
+                )
+            )
+
+            val coverBytes = "fake-notebook-cover-png-payload".encodeToByteArray()
+            val coverId = AttachmentStore.importBytes(context, coverBytes) ?: error("cover import failed")
+            db.notebookDao.insert(
+                Notebook(
+                    title = "Travel",
+                    color = "photo:$coverId",
+                    createdAt = 1700000011000,
+                    updatedAt = 1700000011000
+                )
+            )
+
+            val localCloudEnc = CloudPasswordCodec.encodeLocal("webdav-secret-99")
+            assertEquals("webdav-secret-99", CloudPasswordCodec.decodeLocal(localCloudEnc))
+            val portableCloudEnc = CloudPasswordCodec.encodeForBackup(localCloudEnc)
+            assertTrue(portableCloudEnc.startsWith("p1:"))
+            settings.setCloudPasswordEnc(localCloudEnc)
+
+            val payload = okio.Buffer()
+            BackupManager.exportEncrypted(
+                context = context,
+                db = db,
+                settings = settings,
+                sink = payload,
+                password = "backup-pw-1",
+                selection = BackupManager.BackupSelection(modules = BackupManager.DEFAULT_MODULES)
+            )
+            val bytes = payload.readByteArray()
+
+            val dir2 = freshDir()
+            use(dir2) {
+                val context2 = TestContext(dir2)
+                val db2 = DesktopAppDatabase.createForTesting(context2)
+                val settings2 = createSettingsRepository(context2)
+                val preview = BackupManager.inspect(context2, bytes, "backup-pw-1")
+                assertTrue(preview.attachmentBytes >= attBytes.size.toLong())
+
+                BackupManager.commit(
+                    context = context2,
+                    db = db2,
+                    settings = settings2,
+                    preview = preview,
+                    modules = BackupManager.DEFAULT_MODULES,
+                    source = BackupManager.BackupSource { okio.Buffer().write(bytes) }
+                )
+
+                val restoredNotes = db2.noteDao.getAllOnce()
+                assertEquals(1, restoredNotes.size)
+                val restoredAtt = Attachments.parse(restoredNotes[0].attachments).single()
+                assertEquals("report.pdf", restoredAtt.name)
+                val restoredByRead = AttachmentStore.readBytes(context2, restoredAtt.data)
+                assertContentEquals(attBytes, restoredByRead)
+                val restoredBySource = AttachmentStore.openSource(context2, restoredAtt.data)
+                    ?.buffer()
+                    ?.use { it.readByteArray() }
+                assertContentEquals(attBytes, restoredBySource)
+
+                val restoredNotebooks = db2.notebookDao.getAllOnce()
+                assertEquals(1, restoredNotebooks.size)
+                assertTrue(restoredNotebooks[0].color.startsWith("photo:"))
+                val restoredCoverId = restoredNotebooks[0].color.removePrefix("photo:")
+                assertContentEquals(coverBytes, AttachmentStore.readBytes(context2, restoredCoverId))
+
+                assertEquals("webdav-secret-99", CloudPasswordCodec.decodeLocal(settings2.cloudPasswordEnc.first()))
+            }
         }
     }
 }

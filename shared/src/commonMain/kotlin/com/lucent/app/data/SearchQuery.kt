@@ -1,5 +1,8 @@
 package com.lucent.app.data
 
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.plus
+
 data class SearchQuery(
     val terms: List<String> = emptyList(),
     val phrases: List<String> = emptyList(),
@@ -178,13 +181,13 @@ data class SearchQuery(
     }
 
     private fun inWindow(dueAt: Long, window: DueWindow, task: Task, now: Long): Boolean {
-        val zone = java.time.ZoneId.systemDefault()
-        val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        val dueDate = java.time.Instant.ofEpochMilli(dueAt).atZone(zone).toLocalDate()
+        val zone = kotlinx.datetime.TimeZone.currentSystemDefault()
+        val today = kotlinx.datetime.Instant.fromEpochMilliseconds(now).toLocalDateTime(zone).date
+        val dueDate = kotlinx.datetime.Instant.fromEpochMilliseconds(dueAt).toLocalDateTime(zone).date
         return when (window) {
             DueWindow.TODAY -> dueDate == today
-            DueWindow.TOMORROW -> dueDate == today.plusDays(1)
-            DueWindow.WEEK -> !dueDate.isBefore(today) && !dueDate.isAfter(today.plusDays(7))
+            DueWindow.TOMORROW -> dueDate == today.plus(1, kotlinx.datetime.DateTimeUnit.DAY)
+            DueWindow.WEEK -> dueDate >= today && dueDate <= today.plus(7, kotlinx.datetime.DateTimeUnit.DAY)
             DueWindow.OVERDUE -> isOverdue(task, now)
         }
     }
@@ -201,14 +204,13 @@ data class SearchQuery(
             "priority:high", "due:today", "due:week", "link:"
         )
 
-        private fun startOfDay(now: Long, daysFromNow: Int): Long =
-            java.time.Instant.ofEpochMilli(now)
-                .atZone(java.time.ZoneId.systemDefault())
-                .toLocalDate()
-                .plusDays(daysFromNow.toLong())
-                .atStartOfDay(java.time.ZoneId.systemDefault())
-                .toInstant()
-                .toEpochMilli()
+        private fun startOfDay(now: Long, daysFromNow: Int): Long {
+            val zone = kotlinx.datetime.TimeZone.currentSystemDefault()
+            val today = kotlinx.datetime.Instant.fromEpochMilliseconds(now).toLocalDateTime(zone).date
+            return today.plus(daysFromNow, kotlinx.datetime.DateTimeUnit.DAY)
+                .atStartOfDayIn(zone)
+                .toEpochMilliseconds()
+        }
 
         private fun endOfDay(now: Long, daysFromNow: Int): Long =
             startOfDay(now, daysFromNow + 1) - 1

@@ -46,12 +46,18 @@ import androidx.compose.ui.unit.sp
 import com.lucent.app.data.AppDatabase
 import com.lucent.app.data.BackupManager
 import com.lucent.app.data.CloudSync
-import com.lucent.app.data.CryptoUtil
+import com.lucent.app.data.BackupCrypto
+import com.lucent.app.data.BackupRecovery
+import com.lucent.app.data.CloudPasswordCodec
+import com.lucent.app.data.secureRandomBytes
+import com.lucent.app.platform.getCacheDir
 import com.lucent.app.data.SettingsCache
 import com.lucent.app.data.SettingsRepository
 import com.lucent.app.i18n.S
 import kotlinx.coroutines.launch
-import okio.Buffer
+import okio.FileSystem
+import okio.Path
+import okio.Path.Companion.toPath
 
 @Composable
 fun CloudSettingsPage(
@@ -75,21 +81,83 @@ fun CloudSettingsPage(
     var urlDraft by remember { mutableStateOf(SettingsCache.cloudUrl) }
     var userDraft by remember { mutableStateOf(SettingsCache.cloudUser) }
     var pwDraft by remember {
-        mutableStateOf(runCatching { CryptoUtil.decrypt(SettingsCache.cloudPasswordEnc) }.getOrDefault(""))
+        mutableStateOf(CloudPasswordCodec.decodeLocal(SettingsCache.cloudPasswordEnc))
     }
     var folderDraft by remember { mutableStateOf(SettingsCache.cloudFolder.ifBlank { "Lucent" }) }
     var testing by remember { mutableStateOf(false) }
-    var uploadBusy by remember { mutableStateOf(false) }
     var restoring by remember { mutableStateOf(false) }
     var cloudList by remember { mutableStateOf<List<String>?>(null) }
     var pickedBackup by remember { mutableStateOf<String?>(null) }
+    var uploadPasswordPrompt by remember { mutableStateOf(false) }
+    var uploadPasswordDraft by remember { mutableStateOf("") }
+    var restorePasswordFor by remember { mutableStateOf<Pair<String, Path>?>(null) }
+    var restorePasswordDraft by remember { mutableStateOf("") }
+    var uploadBusyState by remember { mutableStateOf(false) }
+
+    fun stagingFile(prefix: String): Path {
+        val dir = context.getCacheDir().toString().toPath()
+        FileSystem.SYSTEM.createDirectories(dir)
+        return dir / "$prefix-${Clock.System.now().toEpochMilliseconds()}.lcb.tmp"
+    }
+
+    fun runUpload(cfg: CloudSync.Config, oneOffPassword: String?) {
+        uploadBusyState = true
+        scope.launch {
+            val staging = stagingFile("cloud-upload")
+            val r = runCatching {
+                val db = createAppDatabase(context)
+                val saved = if (oneOffPassword.isNullOrEmpty()) repo.autoBackupPasswordsOnce() else emptyList()
+                FileSystem.SYSTEM.sink(staging).use { out ->
+                    if (saved.isNotEmpty()) {
+                        val q = repo.autoBackupRecoveryQuestionOnce()
+                        val a = repo.autoBackupRecoveryAnswerOnce()
+                        val dek = secureRandomBytes(32)
+                        val envelope = if (q.isNotBlank() && a.isNotBlank()) BackupRecovery.createForKey(q, a, dek) else null
+                        BackupManager.exportEncrypted(context, db, repo, out, password = null, passwords = saved, recovery = envelope, dek = dek)
+                    } else {
+                        require(!oneOffPassword.isNullOrEmpty()) { S.cloudUploadNeedsPassword }
+                        BackupManager.exportEncrypted(context, db, repo, out, oneOffPassword)
+                    }
+                }
+                CloudSync.uploadFile(cfg, "lucent-backup-${Clock.System.now().toEpochMilliseconds()}.lcb", staging).getOrThrow()
+            }
+            runCatching { FileSystem.SYSTEM.delete(staging) }
+            uploadBusyState = false
+            showToast(r.fold(
+                onSuccess = { S.cloudBackupNowDone },
+                onFailure = { S.cloudBackupNowFailed + (it.message ?: "?") }
+            ))
+        }
+    }
+
+    fun runRestore(name: String, staged: Path, password: String?) {
+        scope.launch {
+            val r = runCatching {
+                val db = createAppDatabase(context)
+                val source = BackupManager.fileSource(staged)
+                val preview = BackupManager.inspect(context, source, password)
+                BackupManager.commit(context, db, repo, preview, source = source)
+            }
+            val wrongPassword = r.exceptionOrNull() is BackupCrypto.WrongPasswordException
+            if (wrongPassword) {
+                restorePasswordDraft = ""
+                restorePasswordFor = name to staged
+            } else {
+                runCatching { FileSystem.SYSTEM.delete(staged) }
+            }
+            showToast(r.fold(
+                onSuccess = { S.cloudRestoreDone },
+                onFailure = { S.cloudBackupNowFailed + (it.message ?: "?") }
+            ))
+        }
+    }
 
     LaunchedEffect(url, user, folder, storedPw) {
         if (urlDraft.isEmpty() && url.isNotEmpty()) urlDraft = url
         if (userDraft.isEmpty() && user.isNotEmpty()) userDraft = user
         if (folderDraft.isEmpty() && folder.isNotEmpty()) folderDraft = folder
         if (pwDraft.isEmpty() && storedPw.isNotEmpty()) {
-            pwDraft = runCatching { CryptoUtil.decrypt(storedPw) }.getOrDefault("")
+            pwDraft = CloudPasswordCodec.decodeLocal(storedPw)
         }
     }
 
@@ -205,8 +273,9 @@ fun CloudSettingsPage(
                     onValueChange = {
                         pwDraft = com.lucent.app.collapseExcessBlankLines(it)
                         scope.launch {
-                            SettingsCache.cloudPasswordEnc = CryptoUtil.encrypt(pwDraft)
-                            repo.setCloudPasswordEnc(CryptoUtil.encrypt(pwDraft))
+                            val encoded = CloudPasswordCodec.encodeLocal(pwDraft)
+                            SettingsCache.cloudPasswordEnc = encoded
+                            repo.setCloudPasswordEnc(encoded)
                         }
                     },
                     label = { Text(S.cloudPasswordLabel) },
@@ -270,32 +339,23 @@ fun CloudSettingsPage(
             Spacer(modifier = Modifier.height(12.dp))
 
             Column(modifier = Modifier.fillMaxWidth().frostedGlass().padding(16.dp)) {
-                var busy by remember { mutableStateOf(false) }
                 TextButton(
-                    enabled = enabled && config() != null && !busy,
+                    enabled = enabled && config() != null && !uploadBusyState,
                     onClick = {
                         val cfg = config() ?: return@TextButton
-                        busy = true
                         scope.launch {
-                            val r = runCatching {
-                                val buffer = Buffer()
-                                BackupManager.exportEncrypted(
-                                    context, createAppDatabase(context), repo, buffer, null
-                                )
-                                val bytes = buffer.readByteArray()
-                                CloudSync.upload(cfg, "lucent-backup-${Clock.System.now().toEpochMilliseconds()}.lcb", bytes)
+                            if (repo.autoBackupPasswordsOnce().isNotEmpty()) {
+                                runUpload(cfg, null)
+                            } else {
+                                uploadPasswordDraft = ""
+                                uploadPasswordPrompt = true
                             }
-                            busy = false
-                            showToast(r.fold(
-                                onSuccess = { if (it.isSuccess) S.cloudBackupNowDone else S.cloudBackupNowFailed + (it.exceptionOrNull()?.message ?: "?") },
-                                onFailure = { S.cloudBackupNowFailed + (it.message ?: "?") }
-                            ))
                         }
                     }
                 ) {
                     Icon(Icons.Default.CloudUpload, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (busy) S.cloudTestRunning else S.cloudBackupNow)
+                    Text(if (uploadBusyState) S.cloudTestRunning else S.cloudBackupNow)
                 }
                 TextButton(
                     enabled = enabled && config() != null && !restoring,
@@ -358,21 +418,98 @@ fun CloudSettingsPage(
                     }
                     pickedBackup = null
                     scope.launch {
-                        val r = runCatching {
-                            val bytes = CloudSync.download(cfg, name).getOrThrow()
-                            val db = createAppDatabase(context)
-                            val source = BackupManager.BackupSource { Buffer().write(bytes) }
-                            val preview = BackupManager.inspect(context, source, null)
-                            BackupManager.commit(context, db, repo, preview, source = source)
+                        val staged = stagingFile("cloud-restore")
+                        val downloaded = CloudSync.downloadToPath(cfg, name, staged)
+                        val failure = downloaded.exceptionOrNull()
+                        if (failure != null) {
+                            runCatching { FileSystem.SYSTEM.delete(staged) }
+                            showToast(S.cloudBackupNowFailed + (failure.message ?: "?"))
+                            return@launch
                         }
-                        showToast(r.fold(
-                            onSuccess = { S.cloudRestoreDone },
-                            onFailure = { S.cloudBackupNowFailed + (it.message ?: "?") }
-                        ))
+                        val needsPassword = BackupManager.peekPasswordRequirement(BackupManager.fileSource(staged))?.needsPassword == true
+                        if (needsPassword) {
+                            restorePasswordDraft = ""
+                            restorePasswordFor = name to staged
+                        } else {
+                            runRestore(name, staged, null)
+                        }
                     }
                 }) { Text(S.actionConfirm) }
             },
             dismissButton = { TextButton(onClick = { pickedBackup = null }) { Text(S.actionCancel) } }
+        )
+    }
+
+    if (uploadPasswordPrompt) {
+        LucentGlassAlertDialog(
+            onDismissRequest = { uploadPasswordPrompt = false },
+            title = { Text(S.cloudBackupNow) },
+            text = {
+                Column {
+                    Text(S.cloudUploadNeedsPassword)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = uploadPasswordDraft,
+                        onValueChange = { uploadPasswordDraft = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = uploadPasswordDraft.isNotEmpty(),
+                    onClick = {
+                        val cfg = config()
+                        val pw = uploadPasswordDraft
+                        uploadPasswordPrompt = false
+                        uploadPasswordDraft = ""
+                        if (cfg != null) runUpload(cfg, pw)
+                    }
+                ) { Text(S.actionConfirm) }
+            },
+            dismissButton = { TextButton(onClick = { uploadPasswordPrompt = false }) { Text(S.actionCancel) } }
+        )
+    }
+
+    restorePasswordFor?.let { (name, staged) ->
+        LucentGlassAlertDialog(
+            onDismissRequest = {
+                restorePasswordFor = null
+                runCatching { FileSystem.SYSTEM.delete(staged) }
+            },
+            title = { Text(S.cloudRestore) },
+            text = {
+                Column {
+                    Text(S.cloudPasswordPrompt)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = restorePasswordDraft,
+                        onValueChange = { restorePasswordDraft = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = restorePasswordDraft.isNotEmpty(),
+                    onClick = {
+                        val pw = restorePasswordDraft
+                        restorePasswordFor = null
+                        restorePasswordDraft = ""
+                        runRestore(name, staged, pw)
+                    }
+                ) { Text(S.actionConfirm) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    restorePasswordFor = null
+                    runCatching { FileSystem.SYSTEM.delete(staged) }
+                }) { Text(S.actionCancel) }
+            }
         )
     }
 }

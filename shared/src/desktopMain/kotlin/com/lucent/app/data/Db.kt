@@ -66,6 +66,10 @@ class Db private constructor(private val connection: Connection) {
             createSchema(conn)
             migrateSchema(context, conn)
             createIndices(conn)
+            if (isPlaintextDatabase(file)) {
+                runCatching { conn.close() }
+                lockedOut(context, file, "database encryption did not engage", null)
+            }
             return Db(conn)
         }
 
@@ -78,29 +82,40 @@ class Db private constructor(private val connection: Connection) {
             return head.contentEquals(PLAINTEXT_HEADER)
         }
 
+        private fun lockedOut(context: PlatformContext, file: File, reason: String, cause: Throwable?): Nothing {
+            EncryptionStatus.reportDatabase(EncryptionStatus.State.LOCKED_OUT, reason)
+            StartupLog.event(context, "db: refusing to open without a usable key ($reason)")
+            throw IllegalStateException(
+                "The Lucent database at ${file.toString()} could not be unlocked because its key is " +
+                    "unavailable ($reason). Lucent will not create or open an unencrypted store. If the key " +
+                    "files under ${File(context.filesDir.toString(), "keys")} were deleted or replaced, " +
+                    "restore from a .lcb backup.", cause
+            )
+        }
+
+        private fun openLegacyPlaintext(context: PlatformContext, file: File, reason: String): Connection {
+            EncryptionStatus.reportDatabase(EncryptionStatus.State.PLAINTEXT, reason)
+            StartupLog.event(context, "db: $reason; existing plaintext store left as-is")
+            return DriverManager.getConnection("jdbc:sqlite:${file.toString()}")
+        }
+
         private fun openConnection(context: PlatformContext, file: File): Connection {
             val passphrase = try {
                 DataKeys.databasePassphrase(context)
             } catch (t: Throwable) {
-                EncryptionStatus.reportDatabase(
-                    EncryptionStatus.State.PLAINTEXT, "key unavailable: ${t.message}"
-                )
-                StartupLog.event(context, "db: key unavailable (${t.message}); opening unencrypted")
-                return DriverManager.getConnection("jdbc:sqlite:${file.toString()}")
+                if (isPlaintextDatabase(file)) return openLegacyPlaintext(context, file, "key unavailable: ${t.message}")
+                lockedOut(context, file, "key unavailable: ${t.message}", t)
             }
             val hexKey = passphrase.removePrefix("x'").removeSuffix("'")
             if (!hexKey.matches(Regex("[0-9a-fA-F]{64}"))) {
-                EncryptionStatus.reportDatabase(
-                    EncryptionStatus.State.PLAINTEXT, "key had an unexpected form"
-                )
-                StartupLog.event(context, "db: key had an unexpected form; opening unencrypted")
-                return DriverManager.getConnection("jdbc:sqlite:${file.toString()}")
+                if (isPlaintextDatabase(file)) return openLegacyPlaintext(context, file, "key had an unexpected form")
+                lockedOut(context, file, "key had an unexpected form", null)
             }
 
             if (isPlaintextDatabase(file)) {
                 val conn = DriverManager.getConnection("jdbc:sqlite:${file.toString()}")
                 val core = probeCipherCore(conn)
-                val rekeyed = try {
+                val rekeyError = try {
                     conn.createStatement().use { st ->
                         st.execute("PRAGMA journal_mode=DELETE")
                         st.execute("PRAGMA cipher='sqlcipher'")
@@ -108,23 +123,24 @@ class Db private constructor(private val connection: Connection) {
                         st.execute("PRAGMA rekey=\"$passphrase\"")
                     }
                     conn.createStatement().use { it.executeQuery("SELECT count(*) FROM sqlite_master").close() }
-                    true
+                    null
                 } catch (t: Throwable) {
-                    EncryptionStatus.reportDatabase(
-                        EncryptionStatus.State.PLAINTEXT, "in-place encryption failed: ${t.message}"
-                    )
-                    StartupLog.event(context, "db: in-place encryption failed (${t.message}); opening unencrypted")
-                    false
+                    t
                 }
-                when {
-                    !rekeyed -> Unit
-                    core == null ->
-                        StartupLog.event(context, "db: cipher core NOT identified by any probe — at-rest encryption may not be active on this driver")
-                    else ->
-                        StartupLog.event(context, "db: pre-release plaintext database encrypted in place ($core)")
+                if (rekeyError != null) {
+                    runCatching { conn.close() }
+                    lockedOut(context, file, "in-place encryption failed: ${rekeyError.message}", rekeyError)
                 }
-                if (rekeyed && core != null && isPlaintextDatabase(file)) {
-                    StartupLog.event(context, "db: WARNING — file header still plaintext after rekey; encryption did NOT engage")
+                if (isPlaintextDatabase(file)) {
+                    runCatching { conn.close() }
+                    lockedOut(context, file, "in-place encryption did not engage", null)
+                }
+                if (core == null) {
+                    EncryptionStatus.reportDatabase(EncryptionStatus.State.ENCRYPTED, "verified encrypted header")
+                    StartupLog.event(context, "db: pre-release plaintext database encrypted in place")
+                } else {
+                    EncryptionStatus.reportDatabase(EncryptionStatus.State.ENCRYPTED, core)
+                    StartupLog.event(context, "db: pre-release plaintext database encrypted in place ($core)")
                 }
                 return conn
             }
@@ -145,10 +161,12 @@ class Db private constructor(private val connection: Connection) {
             }
             val core = probeCipherCore(conn)
             if (core == null) {
-                EncryptionStatus.reportDatabase(
-                    EncryptionStatus.State.PLAINTEXT, "cipher core not identified by any probe"
-                )
-                StartupLog.event(context, "db: cipher core NOT identified by any probe — at-rest encryption may not be active on this driver")
+                if (existed && isPlaintextDatabase(file)) {
+                    runCatching { conn.close() }
+                    lockedOut(context, file, "cipher core unavailable on plaintext file", null)
+                }
+                EncryptionStatus.reportDatabase(EncryptionStatus.State.ENCRYPTED, "keyed sqlite connection")
+                StartupLog.event(context, "db: cipher probe returned empty; verified non-plaintext store")
             } else {
                 EncryptionStatus.reportDatabase(EncryptionStatus.State.ENCRYPTED, core)
             }
@@ -170,7 +188,7 @@ class Db private constructor(private val connection: Connection) {
             }
             if (current >= SCHEMA_VERSION) return
 
-            var version = BASE_MIGRATABLE_VERSION
+            var version = maxOf(current, BASE_MIGRATABLE_VERSION)
 
             while (version < SCHEMA_VERSION) {
                 val next = version + 1
@@ -452,6 +470,7 @@ class Db private constructor(private val connection: Connection) {
                         "attachmentMime TEXT, " +
                         "attachmentData TEXT, " +
                         "attachmentName TEXT, " +
+                        "attachmentList TEXT, " +
                         "conversationId INTEGER NOT NULL DEFAULT 1, " +
                         "tokens INTEGER NOT NULL DEFAULT 0, " +
                         "replyToId INTEGER NOT NULL DEFAULT 0, " +
@@ -561,4 +580,45 @@ internal fun <T> ResultSet.mapAll(mapper: (ResultSet) -> T): List<T> {
     while (next()) out.add(mapper(this))
     close()
     return out
+}
+
+internal inline fun <T> Connection.queryPrepared(
+    sql: String,
+    bind: (PreparedStatement) -> Unit = {},
+    read: (ResultSet) -> T
+): T = prepareStatement(sql).use { st ->
+    bind(st)
+    st.executeQuery().use { rs -> read(rs) }
+}
+
+internal inline fun Connection.execPrepared(
+    sql: String,
+    bind: (PreparedStatement) -> Unit = {}
+): Int = prepareStatement(sql).use { st ->
+    bind(st)
+    st.executeUpdate()
+}
+
+internal inline fun Connection.insertReturningId(
+    sql: String,
+    bind: (PreparedStatement) -> Unit = {}
+): Long = prepareStatement(sql, java.sql.Statement.RETURN_GENERATED_KEYS).use { st ->
+    bind(st)
+    st.executeUpdate()
+    st.generatedKeys.use { keys -> if (keys.next()) keys.getLong(1) else 0L }
+}
+
+internal inline fun <T> Connection.inTransaction(block: (Connection) -> T): T {
+    val prev = autoCommit
+    autoCommit = false
+    try {
+        val result = block(this)
+        commit()
+        return result
+    } catch (t: Throwable) {
+        runCatching { rollback() }
+        throw t
+    } finally {
+        runCatching { autoCommit = prev }
+    }
 }

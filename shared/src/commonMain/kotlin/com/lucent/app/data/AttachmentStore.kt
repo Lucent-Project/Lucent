@@ -13,6 +13,7 @@ expect object AttachmentStore {
     fun writeBytes(context: PlatformContext, id: String, bytes: ByteArray): Boolean
     fun openOutputStream(context: PlatformContext, id: String): PlatformOutputStream?
     fun openInputStream(context: PlatformContext, id: String): PlatformInputStream?
+    fun openSource(context: PlatformContext, id: String): okio.Source?
     fun readBytes(context: PlatformContext, id: String, maxBytes: Long = 33554432L): ByteArray?
     fun exists(context: PlatformContext, id: String): Boolean
     fun sizeOf(context: PlatformContext, id: String): Long

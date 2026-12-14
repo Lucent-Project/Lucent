@@ -35,15 +35,18 @@ object BackupFrames {
 
     const val HARNESS_BLOB_PREFIX = "harness:"
 
+    const val ATTACHMENT_BLOB_PREFIX = "att:"
+
     const val MAX_BLOB_NAME_BYTES = 1024
 
     const val MAX_MANIFEST_BYTES = 1_200_000_000
 
-    enum class BlobKind { MODEL, FONT, HARNESS }
+    enum class BlobKind { MODEL, FONT, HARNESS, ATTACHMENT }
 
     fun blobKind(name: String): BlobKind = when {
         name.startsWith(FONT_BLOB_PREFIX) -> BlobKind.FONT
         name.startsWith(HARNESS_BLOB_PREFIX) -> BlobKind.HARNESS
+        name.startsWith(ATTACHMENT_BLOB_PREFIX) -> BlobKind.ATTACHMENT
         else -> BlobKind.MODEL
     }
 
@@ -55,7 +58,9 @@ object BackupFrames {
         val fontCount: Int,
         val fontBytes: Long,
         val harnessCount: Int = 0,
-        val harnessBytes: Long = 0L
+        val harnessBytes: Long = 0L,
+        val attachmentCount: Int = 0,
+        val attachmentBytes: Long = 0L
     )
 
     fun readFully(input: okio.Source, buffer: ByteArray, len: Int, cancelled: (() -> Boolean)? = null) {
@@ -106,7 +111,7 @@ object BackupFrames {
             val buffered = raw.buffer()
             val peek = buffered.peek()
             val buffer = okio.Buffer()
-            peek.read(buffer, 8192L)
+            peek.read(buffer, 16384L)
             val head = buffer.readByteArray()
             if (head.isEmpty()) throw IllegalArgumentException(com.lucent.app.i18n.S.notLcbBackup)
             val header = BackupCrypto.readHeader(head)
@@ -169,6 +174,8 @@ object BackupFrames {
         var fontBytes = 0L
         var harnessCount = 0
         var harnessBytes = 0L
+        var attachmentCount = 0
+        var attachmentBytes = 0L
         while (true) {
             throwIfCancelled(cancelled)
             val nameLen = try {
@@ -197,6 +204,10 @@ object BackupFrames {
                     harnessCount++
                     harnessBytes += dataLen
                 }
+                BlobKind.ATTACHMENT -> {
+                    attachmentCount++
+                    attachmentBytes += dataLen
+                }
                 BlobKind.MODEL -> {
                     modelCount++
                     modelBytes += dataLen
@@ -209,8 +220,61 @@ object BackupFrames {
             }
         }
         return PayloadScan(
-            manifestJson, framed = true, modelCount, modelBytes, fontCount, fontBytes, harnessCount, harnessBytes
+            manifestJson,
+            framed = true,
+            modelCount,
+            modelBytes,
+            fontCount,
+            fontBytes,
+            harnessCount,
+            harnessBytes,
+            attachmentCount,
+            attachmentBytes
         )
+    }
+
+    fun restoreOneAttachment(
+        context: PlatformContext,
+        name: String,
+        dataLen: Long,
+        data: okio.Source,
+        wantAttachments: Boolean,
+        scratch: ByteArray,
+        cancelled: (() -> Boolean)? = null
+    ): Int {
+        val id = name.removePrefix(ATTACHMENT_BLOB_PREFIX)
+        if (!wantAttachments || !AttachmentStore.looksLikeId(id)) {
+            skipFully(data, dataLen, scratch, cancelled)
+            return 0
+        }
+        val out = AttachmentStore.openOutputStream(context, id) ?: run {
+            skipFully(data, dataLen, scratch, cancelled)
+            return 0
+        }
+        var written = 0L
+        try {
+            try {
+                while (written < dataLen) {
+                    throwIfCancelled(cancelled)
+                    val n = data.read(scratch, 0, minOf(dataLen - written, scratch.size.toLong()).toInt())
+                    if (n < 0) throw okio.EOFException("Backup payload ended early")
+                    out.write(scratch, 0, n)
+                    written += n
+                }
+                out.flush()
+            } finally {
+                try { out.close() } catch (_: Throwable) {}
+            }
+            return 1
+        } catch (eof: okio.EOFException) {
+            AttachmentStore.delete(context, id)
+            throw eof
+        } catch (t: Throwable) {
+            AttachmentStore.delete(context, id)
+            if (t is CancellationException) throw t
+            skipFully(data, dataLen - written, scratch)
+            return 0
+        }
     }
 
     fun restoreOneBlob(
@@ -223,11 +287,17 @@ object BackupFrames {
         scratch: ByteArray,
         cancelled: (() -> Boolean)? = null
     ): Pair<Int, Int> {
-        val isFont = blobKind(name) == BlobKind.FONT
-        if ((isFont && !wantFonts) || (!isFont && !wantModels)) {
+        val kind = blobKind(name)
+        val shouldRestore = when (kind) {
+            BlobKind.FONT -> wantFonts
+            BlobKind.MODEL -> wantModels
+            BlobKind.HARNESS, BlobKind.ATTACHMENT -> false
+        }
+        if (!shouldRestore) {
             skipFully(data, dataLen, scratch, cancelled)
             return 0 to 0
         }
+        val isFont = kind == BlobKind.FONT
         var tmp: okio.Path? = null
         var out: okio.Sink? = null
         var written = 0L

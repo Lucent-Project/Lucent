@@ -40,9 +40,9 @@ Lucent is **one product with a single shared heart**: the house rule demands tha
 inhabit every platform it ships to. Your pocket and your desk speak precisely the same language:
 
 - **`:app`** — the Android application (Kotlin and Jetpack Compose, Room over SQLCipher, llama.cpp
-  through the NDK). Built by `.github/workflows/build.yml` into a signed release APK.
+  through the NDK). Built by `.github/workflows/build-release.yml` (and `.github/workflows/build-preview.yml`) into a signed release APK.
 - **`:desktop`** — the desktop application, Windows today (Compose for Desktop, pure JVM, SQLite over
-  JDBC, llama.cpp compiled as a DLL). Built by `.github/workflows/build-windows.yml` into a
+  JDBC, llama.cpp compiled as a DLL). Built by `.github/workflows/build-release.yml` (and `.github/workflows/build-preview.yml`) into a
   double-click `.exe` installer.
 - **`:shared`** — the single source tree both platforms compile: business logic, data, most of the
   interface, one translation catalogue in fourteen languages. Edit once; both machines change.
@@ -95,7 +95,7 @@ one page of their own: Toolkit, then Assistant abilities.
 Anything large stays out of the installer: a Linux userland, Python with its document libraries,
 LibreOffice, Node.js, a browser engine, OCR and media tools are listed as plugins, downloaded only
 if you ask, from the project's own servers or a fast mirror, whichever answers first. Installing one
-requires a shell — the Linux environment bundled inside Lucent on a phone, winget on Windows — and Lucent looks before it leaps: each
+requires a shell — PRoot bundled inside Lucent on Android with an Ubuntu rootfs fetched on demand (SHA-256 verified), or winget on Windows — and Lucent looks before it leaps: each
 plugin is inspected before anything is downloaded, so a missing shell, an unwritable download folder,
 or a silent mirror is named before it costs bandwidth, not after. When a
 download or an install fails,
@@ -108,7 +108,7 @@ written to an activity log you can read and clear.
 
 On a phone the same workshop reaches the device: read the screen, tap, type, swipe, take a
 screenshot, list and open apps, read notifications, use the clipboard and the flashlight, and run
-real command-line tools inside the bundled Linux environment. It also speaks MCP, so any server you point it at becomes
+real command-line tools inside the built-in Linux environment. It also speaks MCP, so any server you point it at becomes
 part of the toolkit.
 
 ## Notes that remember what they used to be
@@ -180,10 +180,11 @@ Excel — is a file you can open anywhere else, which is rather the point.
 
 ## Rust, but only where it earns its keep
 
-Two hot paths are written in Rust and reached through JNI — the PBKDF2 and AES-256-GCM routines
-behind backups and attachment encryption, and the mathematics behind the drifting background. Both
-fall back to identical Kotlin when the native library isn't present, so the app is never held
-hostage by a compiler.
+Performance-critical and secret-handling hot paths are written in Rust and reached through JNI — the
+PBKDF2 and AES-256-GCM routines behind backups, key recovery, and attachment encryption (with
+volatile zeroization of secret buffers on drop), plus the mathematics behind the drifting
+background. Both fall back to identical Kotlin when the native library isn't present, so the app is
+never held hostage by a compiler.
 
 ## Building it (yes, from a phone, in your dressing gown)
 
@@ -202,7 +203,8 @@ app/          Android module (:app) — Activity shell, Room database layer, JNI
 desktop/      Desktop module (:desktop) — Compose for Desktop shell, the android.* JVM shims,
               the JDBC database core, native CMake build for the engine DLL
 rust/         The Rust accelerator (shared across platforms)
-.github/      build.yml (Android APK), build-windows.yml (Windows installer), check.yml
+.github/      build-release.yml (release APK + EXE), build-preview.yml (preview APK + EXE),
+              build-apk-user.yml, build-exe-user.yml, check.yml
 ```
 
 ## Where it goes next
@@ -228,7 +230,7 @@ the short version, with our gratitude, is this:
 | [Haze](https://github.com/chrisbanes/haze) — © Chris Banes | all that fashionable blur | Apache-2.0 |
 | [OkHttp](https://github.com/square/okhttp) — © Square, Inc. | talking to the cloud | Apache-2.0 |
 | [Apache PDFBox](https://pdfbox.apache.org/) | PDFs on the desktop | Apache-2.0 |
-| [SQLite JDBC](https://github.com/xerial/sqlite-jdbc) — © Taro L. Saito et al. | the desktop's way into SQLite | Apache-2.0 |
+| [SQLite JDBC](https://github.com/Willena/sqlite-jdbc-crypt) — © Willena & contributors | the desktop's way into encrypted SQLite | Apache-2.0 |
 | [Skia](https://skia.org/) | the drawing underneath both halves of the interface | BSD-3-Clause |
 | [SQLite](https://www.sqlite.org/) | the database itself, quietly running the world | Public Domain |
 | [SQLCipher](https://www.zetetic.net/sqlcipher/) — © Zetetic LLC | the lock on that database, on Android | BSD-style |

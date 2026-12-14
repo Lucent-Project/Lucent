@@ -137,4 +137,36 @@ class SearchDaoTest {
             )
         }
     }
+
+    @Test
+    fun searchEscapesSqlLikeWildcardsAsLiterals() = runBlocking {
+        val dir = freshDir()
+        use(dir) {
+            val db = DesktopAppDatabase.createForTesting(TestContext(dir))
+            db.noteDao.insert(Note(title = "Discount", body = "Save 100% today"))
+            db.noteDao.insert(Note(title = "Ordinary", body = "Save 100 dollars today"))
+            db.noteDao.insert(Note(title = "Snake case", body = "file_name and path\\to\\doc"))
+            db.noteDao.insert(Note(title = "Plain", body = "fileXname and pathtodoc"))
+
+            val pct = db.noteDao.searchNotes(text = "100%", tag = "", archived = -1, trashed = -1, limit = 50)
+            assertTrue(pct.any { it.title == "Discount" })
+            assertTrue(pct.none { it.title == "Ordinary" })
+
+            val under = db.noteDao.searchNotes(text = "file_name", tag = "", archived = -1, trashed = -1, limit = 50)
+            assertTrue(under.any { it.title == "Snake case" })
+            assertTrue(under.none { it.title == "Plain" })
+
+            val slash = db.noteDao.searchNotes(text = "path\\to", tag = "", archived = -1, trashed = -1, limit = 50)
+            assertTrue(slash.any { it.title == "Snake case" })
+
+            db.taskDao.insert(Task(title = "Verify 50%_done", notes = "Check path\\sub"))
+            db.taskDao.insert(Task(title = "Verify 50Xdone", notes = "Check pathsub"))
+            val taskMatches = db.taskDao.searchTasks(
+                text = "50%_", done = -1, trashed = -1, minPriority = -1,
+                dueBefore = -1, dueAfter = -1, limit = 50
+            )
+            assertTrue(taskMatches.any { it.title == "Verify 50%_done" })
+            assertTrue(taskMatches.none { it.title == "Verify 50Xdone" })
+        }
+    }
 }

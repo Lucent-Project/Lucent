@@ -26,12 +26,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
-import okhttp3.OkHttpClient
+import com.lucent.app.network.SharedHttp
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.TimeUnit
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioInputStream
 import javax.sound.sampled.AudioSystem
@@ -144,10 +143,10 @@ private fun transcribe(wav: ByteArray, baseUrl: String, apiKey: String): String?
         .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
         .post(body)
         .build()
-    val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .build()
+    val client = SharedHttp.client(
+        connectSeconds = 20L,
+        readSeconds = 120L
+    )
     client.newCall(request).execute().use { resp ->
         if (!resp.isSuccessful) return null
         val raw = resp.body?.string() ?: return null

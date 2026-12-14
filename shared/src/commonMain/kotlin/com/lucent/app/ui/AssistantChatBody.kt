@@ -780,7 +780,7 @@ fun AssistantChatBody(
                     onClick = {
                         onSaveZip(
                             "lucent-chat.zip",
-                            buildChatExportEntries(messages, assistantName.ifBlank { "Lucent" }, exportLocale)
+                            buildChatExportEntries(messages, assistantName.ifBlank { "Lucent" })
                         )
                     },
                     tint = onGradient,
@@ -1138,7 +1138,7 @@ fun AssistantChatBody(
                                     contextMenuMessage = null
                                     onSaveZip(
                                         "lucent-message.zip",
-                                        buildChatExportEntries(listOf(msg), assistantName.ifBlank { "Lucent" }, exportLocale)
+                                        buildChatExportEntries(listOf(msg), assistantName.ifBlank { "Lucent" })
                                     )
                                 }
                             )
@@ -1622,16 +1622,16 @@ private fun ThinkingBubble(name: String, tint: Color, mutedTint: Color, loadingM
 
 private fun buildChatExportEntries(
     messages: List<ChatMessage>,
-    assistantName: String,
-    locale: java.util.Locale
+    assistantName: String
 ): List<Pair<String, ByteArray>> {
     val entries = mutableListOf<Pair<String, ByteArray>>()
     val sb = StringBuilder()
-    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", locale)
+    val tz = kotlinx.datetime.TimeZone.currentSystemDefault()
     var attIndex = 1
     messages.forEach { m ->
         val who = if (m.role == "assistant") assistantName else com.lucent.app.i18n.S.exportYou
-        val time = fmt.format(java.util.Date(m.timestamp))
+        val dt = kotlinx.datetime.Instant.fromEpochMilliseconds(m.timestamp).toLocalDateTime(tz)
+        val time = "${dt.year.toString().padStart(4, '0')}-${dt.monthNumber.toString().padStart(2, '0')}-${dt.dayOfMonth.toString().padStart(2, '0')} ${dt.hour.toString().padStart(2, '0')}:${dt.minute.toString().padStart(2, '0')}"
         sb.append("[").append(time).append("] ").append(who).append(":\n")
         sb.append(m.content).append("\n")
         com.lucent.app.data.ChatAttachments.all(m.attachmentMime, m.attachmentData, m.attachmentName, m.attachmentList)

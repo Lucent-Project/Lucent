@@ -1,5 +1,6 @@
 package com.lucent.app.data
 import okio.sink
+import okio.Path.Companion.toPath
 import com.lucent.app.platform.applicationContext
 
 import com.lucent.app.AppScope
@@ -75,39 +76,25 @@ private suspend fun writeBackup(context: PlatformContext, folderUri: String, nam
     val db = createAppDatabase(context)
     val settings = createSettingsRepository(context)
     resolver.openOutputStream(file)?.use { out ->
-        val tee = java.io.ByteArrayOutputStream()
-        val mirrored = object : java.io.OutputStream() {
-            override fun write(b: Int) { out.write(b); tee.write(b) }
-            override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len); tee.write(b, off, len) }
-            override fun flush() = out.flush()
-            override fun close() = out.close()
-        }
         val passwords = settings.autoBackupPasswordsOnce()
-        if (passwords.isNotEmpty()) {
-            val q = settings.autoBackupRecoveryQuestionOnce()
-            val a = settings.autoBackupRecoveryAnswerOnce()
-            val dek = secureRandomBytes(32)
-            val envelope = if (q.isNotBlank() && a.isNotBlank()) BackupRecovery.createForKey(q, a, dek) else null
-            BackupManager.exportEncrypted(context, db, settings, mirrored.sink(), password = null, passwords = passwords, recovery = envelope, dek = dek)
-        } else {
-            BackupManager.exportEncrypted(context, db, settings, mirrored.sink(), null)
-        }
-        val cloudOn = runCatching {
-            val repo = createSettingsRepository(context)
-            repo.cloudEnabled.first() && repo.cloudAutoBackup.first() &&
-                repo.cloudUrl.first().isNotBlank() && repo.cloudUser.first().isNotBlank()
-        }.getOrDefault(false)
-        if (cloudOn) {
-            runCatching {
-                val repo = createSettingsRepository(context)
-                val cfg = com.lucent.app.data.CloudSync.Config(
-                    url = repo.cloudUrl.first(),
-                    user = repo.cloudUser.first(),
-                    password = com.lucent.app.data.CryptoUtil.decrypt(repo.cloudPasswordEnc.first()),
-                    folder = repo.cloudFolder.first().ifBlank { "Lucent" }
-                )
-                com.lucent.app.data.CloudSync.upload(cfg, name, tee.toByteArray())
+        val staging = java.io.File(java.io.File(context.getCacheDir().toString()).apply { mkdirs() }, "autobackup-${System.nanoTime()}.lcb.tmp")
+        try {
+            java.io.FileOutputStream(staging).use { stageOut ->
+                if (passwords.isNotEmpty()) {
+                    val q = settings.autoBackupRecoveryQuestionOnce()
+                    val a = settings.autoBackupRecoveryAnswerOnce()
+                    val dek = secureRandomBytes(32)
+                    val envelope = if (q.isNotBlank() && a.isNotBlank()) BackupRecovery.createForKey(q, a, dek) else null
+                    BackupManager.exportEncrypted(context, db, settings, stageOut.sink(), password = null, passwords = passwords, recovery = envelope, dek = dek)
+                } else {
+                    BackupManager.exportEncrypted(context, db, settings, stageOut.sink(), null)
+                }
             }
+            java.io.FileInputStream(staging).use { input -> input.copyTo(out, 1 shl 16) }
+            out.flush()
+            uploadAutoBackupToCloud(context, name, staging, passwords.isNotEmpty())
+        } finally {
+            staging.delete()
         }
     } ?: throw java.io.IOException("could not open $name")
 }
@@ -147,4 +134,27 @@ private fun deleteFile(context: PlatformContext, folderUri: String, name: String
             }
         }
     }
+}
+
+private suspend fun uploadAutoBackupToCloud(context: PlatformContext, name: String, file: java.io.File, passwordProtected: Boolean) {
+    val repo = createSettingsRepository(context)
+    val cloudOn = runCatching {
+        repo.cloudEnabled.first() && repo.cloudAutoBackup.first() &&
+            repo.cloudUrl.first().isNotBlank() && repo.cloudUser.first().isNotBlank()
+    }.getOrDefault(false)
+    if (!cloudOn) return
+    if (!passwordProtected) {
+        StartupLog.event(context, "autobackup: cloud upload skipped because no backup password is set")
+        return
+    }
+    val result = runCatching {
+        val cfg = CloudSync.Config(
+            url = repo.cloudUrl.first(),
+            user = repo.cloudUser.first(),
+            password = CloudPasswordCodec.decodeLocal(repo.cloudPasswordEnc.first()),
+            folder = repo.cloudFolder.first().ifBlank { "Lucent" }
+        )
+        CloudSync.uploadFile(cfg, name, file.absolutePath.toPath()).getOrThrow()
+    }
+    result.exceptionOrNull()?.let { StartupLog.event(context, "autobackup: cloud upload failed (${it.message})") }
 }

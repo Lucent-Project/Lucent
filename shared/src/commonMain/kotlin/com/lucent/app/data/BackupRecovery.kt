@@ -132,8 +132,12 @@ object BackupRecovery {
     }
 
     private fun b64(bytes: ByteArray): String =
-        java.util.Base64.getEncoder().withoutPadding().encodeToString(bytes)
+        kotlin.io.encoding.Base64.Default.withPadding(kotlin.io.encoding.Base64.PaddingOption.ABSENT).encode(bytes)
 
     private fun b64d(s: String): ByteArray? =
-        if (s.isEmpty()) null else try { java.util.Base64.getDecoder().decode(s) } catch (_: Throwable) { null }
+        if (s.isEmpty()) null else try {
+            kotlin.io.encoding.Base64.Default.withPadding(kotlin.io.encoding.Base64.PaddingOption.ABSENT_OPTIONAL).decode(s)
+        } catch (_: Throwable) {
+            null
+        }
 }

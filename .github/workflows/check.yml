@@ -1,6 +1,10 @@
 name: check
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -26,6 +30,9 @@ jobs:
 
       - name: Check the three version numbers agree
         run: python3 tools/version_check.py
+
+      - name: Check Room and Desktop database schemas match
+        run: python3 tools/schema_sync_check.py
 
       - name: Check every cached setting is written back on change
         run: python3 tools/settings_cache_check.py
@@ -58,6 +65,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path rust/Cargo.toml
 
       - name: Run the agent harness unit tests
         run: ./gradlew :desktop:test --no-daemon --console=plain --tests 'com.lucent.app.harness.*'

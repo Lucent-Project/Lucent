@@ -510,7 +510,7 @@ object BackupImporter {
                 if (restoreGeneral && s.containsKey("cloudProvider")) settings.setCloudProvider(s["cloudProvider"]?.jsonPrimitive?.content ?: "")
                 if (restoreGeneral && s.containsKey("cloudUrl")) settings.setCloudUrl(s["cloudUrl"]?.jsonPrimitive?.content ?: "")
                 if (restoreGeneral && s.containsKey("cloudUser")) settings.setCloudUser(s["cloudUser"]?.jsonPrimitive?.content ?: "")
-                if (restoreGeneral && s.containsKey("cloudPasswordEnc")) settings.setCloudPasswordEnc(s["cloudPasswordEnc"]?.jsonPrimitive?.content ?: "")
+                if (restoreGeneral && s.containsKey("cloudPasswordEnc")) settings.setCloudPasswordEnc(CloudPasswordCodec.decodeFromBackup(s["cloudPasswordEnc"]?.jsonPrimitive?.content ?: ""))
                 if (restoreGeneral && s.containsKey("terminalFontSize")) settings.setTerminalFontSize(s["terminalFontSize"]?.jsonPrimitive?.floatOrNull ?: 14.0f)
                 if (restoreGeneral && s.containsKey("terminalKeyBarVisible")) settings.setTerminalKeyBarVisible(s["terminalKeyBarVisible"]?.jsonPrimitive?.booleanOrNull ?: true)
                 if (restoreGeneral && s.containsKey("globalTextSelectionEnabled")) settings.setGlobalTextSelectionEnabled(s["globalTextSelectionEnabled"]?.jsonPrimitive?.booleanOrNull ?: false)

@@ -47,7 +47,7 @@ object BuiltinRuntimeInstaller {
             var violations = 0
             var skipped = 0
             val canonicalTmp = tmp.canonicalPath
-            context.assets.open("runtime/ubuntu-rootfs-arm64.tar.xz").use { rawIn ->
+            openRootfsStream(context, onProgress).use { rawIn ->
                 XZCompressorInputStream(rawIn).use { xzIn ->
                     TarArchiveInputStream(xzIn).use { tarIn ->
                         while (true) {
@@ -147,6 +147,82 @@ object BuiltinRuntimeInstaller {
             ShellOutcome(true, "built-in environment is ready\nExtracted $count files, version $targetVersion", "", 0)
         } catch (t: Throwable) {
             ShellOutcome(false, "", t.message ?: t.toString(), -1)
+        }
+    }
+
+    private const val ROOTFS_ASSET_NAME = "ubuntu-rootfs-arm64.tar.xz"
+    private const val ROOTFS_DOWNLOAD_URL = "https://github.com/Lucent-Project/lucent-assets/releases/download/assets-v1/ubuntu-rootfs-arm64.tar.xz"
+    private const val ROOTFS_EXPECTED_SHA256 = "981e34f621738f39bfbf187d9c2b2b2316bc7519af46c8f9adc4373b328c29dc"
+
+    private fun openRootfsStream(context: Context, onProgress: (String) -> Unit): java.io.InputStream {
+        val bundled = runCatching {
+            context.assets.list("runtime")?.contains(ROOTFS_ASSET_NAME) == true
+        }.getOrDefault(false)
+        if (bundled) {
+            return context.assets.open("runtime/$ROOTFS_ASSET_NAME")
+        }
+        onProgress("downloading environment...")
+        val tmpFile = File.createTempFile("ubuntu-rootfs-", ".tar.xz", context.cacheDir)
+        try {
+            val client = com.lucent.app.network.SharedHttp.client(
+                connectSeconds = 20L,
+                readSeconds = 180L,
+                writeSeconds = 30L,
+                followRedirects = true
+            )
+            val request = okhttp3.Request.Builder()
+                .url(ROOTFS_DOWNLOAD_URL)
+                .header("User-Agent", "Lucent")
+                .build()
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var downloaded = 0L
+            var lastReportedMb = -1L
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("Failed to download environment: HTTP ${response.code}")
+                }
+                val body = response.body ?: error("Empty response when downloading environment")
+                val total = body.contentLength()
+                body.byteStream().use { input ->
+                    tmpFile.outputStream().use { output ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            output.write(buf, 0, read)
+                            digest.update(buf, 0, read)
+                            downloaded += read
+                            val mb = downloaded / (1024L * 1024L)
+                            if (mb != lastReportedMb) {
+                                lastReportedMb = mb
+                                if (total > 0L) {
+                                    val totalMb = (total + 1048575L) / (1024L * 1024L)
+                                    onProgress("downloading environment ($mb / $totalMb MB)")
+                                } else {
+                                    onProgress("downloading environment ($mb MB)")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actualSha.equals(ROOTFS_EXPECTED_SHA256, ignoreCase = true)) {
+                error("Environment archive checksum mismatch")
+            }
+            onProgress("extracting environment...")
+            return object : java.io.FileInputStream(tmpFile) {
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        tmpFile.delete()
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
         }
     }
 

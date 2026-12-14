@@ -622,10 +622,13 @@ object NotebookTools {
         return ToolExecResult("$asked The notebooks are: $names.", success = false)
     }
 
-    private fun stamp(millis: Long): String =
-        java.time.Instant.ofEpochMilli(millis)
-            .atZone(java.time.ZoneId.systemDefault())
-            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+    private fun stamp(millis: Long): String {
+        val dt = kotlinx.datetime.Instant.fromEpochMilliseconds(millis)
+            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+        return "${dt.year.toString().padStart(4, '0')}-${dt.monthNumber.toString().padStart(2, '0')}-" +
+            "${dt.dayOfMonth.toString().padStart(2, '0')} " +
+            "${dt.hour.toString().padStart(2, '0')}:${dt.minute.toString().padStart(2, '0')}"
+    }
 
     private suspend fun membershipLabels(
         db: AppDatabase,

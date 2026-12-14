@@ -1,6 +1,7 @@
 package com.lucent.app.harness
 
 import kotlin.io.encoding.Base64
+import com.lucent.app.network.SharedHttp
 import com.lucent.app.network.ToolExecResult
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
@@ -48,19 +49,25 @@ object HttpJson {
 
     private val jsonMedia: MediaType = JSON_TYPE.toMediaType()
 
-    private val plain = OkHttpClient.Builder()
-        .connectTimeout(java.time.Duration.ofSeconds(60))
-        .readTimeout(java.time.Duration.ofSeconds(60))
-        .writeTimeout(java.time.Duration.ofSeconds(60))
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val plain by lazy {
+        SharedHttp.untrustedClient(
+            connectSeconds = 60L,
+            readSeconds = 60L,
+            writeSeconds = 60L,
+            followRedirects = false,
+            retryOnConnectionFailure = true
+        )
+    }
 
-    private val following = plain.newBuilder()
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val following by lazy {
+        SharedHttp.untrustedClient(
+            connectSeconds = 60L,
+            readSeconds = 60L,
+            writeSeconds = 60L,
+            followRedirects = true,
+            retryOnConnectionFailure = true
+        )
+    }
 
     suspend fun request(
         method: String,
@@ -123,9 +130,18 @@ object HttpJson {
         headers.forEach { (key, value) -> if (key.isNotBlank()) builder.header(key, value) }
         val request = builder.method(verb, payload).build()
         val seconds = timeoutSeconds.coerceIn(5, 300).toLong()
-        val client = (if (followRedirects) following else plain).newBuilder()
-            .callTimeout(java.time.Duration.ofSeconds(seconds))
-            .build()
+        val client = if (seconds == 60L) {
+            if (followRedirects) following else plain
+        } else {
+            SharedHttp.untrustedClient(
+                connectSeconds = 60L,
+                readSeconds = 60L,
+                writeSeconds = 60L,
+                callSeconds = seconds,
+                followRedirects = followRedirects,
+                retryOnConnectionFailure = true
+            )
+        }
         client.newCall(request).execute().use { response ->
             val store = Buffer()
             var truncated = false

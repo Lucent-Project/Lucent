@@ -158,7 +158,11 @@ fun NotesScreen(active: Boolean = true) {
     val scope = rememberCoroutineScope()
     val notes by remember { db.noteDao.getAll() }.collectAsState(initial = com.lucent.app.data.DataCache.notes)
     val archivedNotes by remember { db.noteDao.getArchived() }.collectAsState(initial = emptyList())
-    val hiddenNotes by remember { db.noteDao.getHidden() }.collectAsState(initial = emptyList())
+    var showHidden by remember { mutableStateOf(false) }
+    val hiddenVisible = HiddenArea.visible
+    val hiddenNotes by remember(showHidden, hiddenVisible) {
+        if (showHidden && hiddenVisible) db.noteDao.getHidden() else kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
     val onGradient = LocalOnGradient.current
     val onGradientMuted = LocalOnGradientMuted.current
     val focusManager = LocalFocusManager.current
@@ -197,7 +201,6 @@ fun NotesScreen(active: Boolean = true) {
     var showArchive by remember { mutableStateOf(false) }
     var showTrash by remember { mutableStateOf(false) }
     var showDrafts by remember { mutableStateOf(false) }
-    var showHidden by remember { mutableStateOf(false) }
     var showNotebookPicker by remember { mutableStateOf(false) }
     val draftCount by db.noteDao.getDrafts().collectAsState(initial = emptyList())
     DraftRestoreDialog(draftCount = draftCount.size, onOpenDrafts = { showDrafts = true })
@@ -430,7 +433,7 @@ fun NotesScreen(active: Boolean = true) {
             return
         }
         val t = com.lucent.app.data.CustomTemplates.Template(
-            id = editingTemplateId ?: java.util.UUID.randomUUID().toString(),
+            id = editingTemplateId ?: kotlin.uuid.Uuid.random().toString(),
             name = newTitle.trim(),
             title = newTitle,
             body = newBody,

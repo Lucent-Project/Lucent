@@ -53,12 +53,14 @@ object WebSearchClient {
         }
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(java.time.Duration.ofSeconds(12))
-        .readTimeout(java.time.Duration.ofSeconds(16))
-        .retryOnConnectionFailure(true)
-        .cookieJar(cookieJar)
-        .build()
+    private val client by lazy {
+        SharedHttp.client(
+            connectSeconds = 12L,
+            readSeconds = 16L,
+            retryOnConnectionFailure = true,
+            cookieJar = cookieJar
+        )
+    }
 
     private const val INSTANT_ENDPOINT = "https://api.duckduckgo.com/"
     private const val WIKI_ENDPOINT = "https://en.wikipedia.org/w/api.php"

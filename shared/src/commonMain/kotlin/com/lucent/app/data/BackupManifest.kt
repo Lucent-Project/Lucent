@@ -215,7 +215,7 @@ object BackupManifestBuilder {
                 put("cloudProvider", settings.cloudProvider.first())
                 put("cloudUrl", settings.cloudUrl.first())
                 put("cloudUser", settings.cloudUser.first())
-                put("cloudPasswordEnc", settings.cloudPasswordEnc.first())
+                put("cloudPasswordEnc", CloudPasswordCodec.encodeForBackup(settings.cloudPasswordEnc.first()))
                 put("terminalFontSize", settings.terminalFontSize.first()?.toDouble() ?: 14.0)
                 put("terminalKeyBarVisible", settings.terminalKeyBarVisible.first())
                 put("globalTextSelectionEnabled", settings.globalTextSelectionEnabled.first())
@@ -256,7 +256,7 @@ object BackupManifestBuilder {
                     put("color", nb.color)
                     put("manualOrder", nb.manualOrder)
                     put("pinned", nb.pinned)
-                    if (nb.color.startsWith("photo:")) {
+                    if (inlineAttachments && nb.color.startsWith("photo:")) {
                         val photoBytes = AttachmentStore.readBytes(context, nb.color.removePrefix("photo:"), Long.MAX_VALUE)
                         if (photoBytes != null) put("coverData", Base64.Default.encode(photoBytes))
                     }
