@@ -114,17 +114,7 @@ class TodoToolsTest {
 
 class SubAgentInboxTest {
 
-    private fun subAgent(id: String): SubAgent {
-        val constructor = SubAgent::class.java.getDeclaredConstructor(
-            String::class.java,
-            String::class.java,
-            Set::class.java,
-            Long::class.javaPrimitiveType,
-            String::class.java
-        )
-        constructor.isAccessible = true
-        return constructor.newInstance(id, "read the spec", emptySet<String>(), 1L, null) as SubAgent
-    }
+    private fun subAgent(id: String): SubAgent = SubAgent.createForTest(id)
 
     @Test
     fun instructionsWaitInTheInboxUntilTheRoundBoundary() {

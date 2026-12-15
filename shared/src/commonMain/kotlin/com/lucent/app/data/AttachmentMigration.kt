@@ -90,14 +90,20 @@ object AttachmentMigration {
         }
     }
 
-    suspend fun pruneOrphans(context: PlatformContext) {
-        val db = createAppDatabase(context)
-        val notes = db.noteDao.getAllOnce()
-        val tasks = db.taskDao.getAllOnce()
+    suspend fun pruneOrphans(context: PlatformContext, db: AppDatabase? = null) {
+        val database = db ?: createAppDatabase(context)
+        val notes = database.noteDao.getAllOnce()
+        val tasks = database.taskDao.getAllOnce()
+        val chats = database.chatDao.getAllOnce()
         val referenced = buildSet {
             notes.forEach { addAll(Attachments.idsFromJson(it.attachments)) }
             tasks.forEach { addAll(Attachments.idsFromJson(it.attachments)) }
-            db.notebookDao.getAllIncludingTrashedOnce().mapNotNull { notebook -> notebook.color.takeIf { it.startsWith("photo:") } }
+            chats.forEach { chat ->
+                val single = chat.attachmentData
+                if (!single.isNullOrBlank() && AttachmentStore.looksLikeId(single)) add(single)
+                addAll(Attachments.idsFromJson(chat.attachmentList))
+            }
+            database.notebookDao.getAllIncludingTrashedOnce().mapNotNull { notebook -> notebook.color.takeIf { it.startsWith("photo:") } }
                 .forEach { add(it.removePrefix("photo:")) }
         }
         AttachmentStore.pruneOrphans(context, referenced)

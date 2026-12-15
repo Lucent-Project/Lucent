@@ -54,6 +54,16 @@ class SubAgent internal constructor(
             else -> "$head\n$tail"
         }
     }
+
+    companion object {
+        fun createForTest(
+            id: String,
+            task: String = "read the spec",
+            tools: Set<String> = emptySet(),
+            startedAt: Long = 1L,
+            parentId: String? = null
+        ): SubAgent = SubAgent(id, task, tools, startedAt, parentId)
+    }
 }
 
 object SubAgents {

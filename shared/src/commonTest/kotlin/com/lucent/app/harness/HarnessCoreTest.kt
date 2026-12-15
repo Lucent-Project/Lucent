@@ -84,6 +84,8 @@ class HarnessWorkspaceTest {
         val files = File(root, "files")
         assertTrue(Workspace.blocked(File(files, "keys/data.key").path))
         assertTrue(Workspace.blocked(File(files, "databases/lucent.db").path))
+        assertTrue(Workspace.blocked(File(root, "databases/lucent.db").path))
+        assertTrue(Workspace.blocked(File(files, "lucent.db").path))
         assertTrue(Workspace.blocked(File(files, "datastore/settings.preferences_pb").path))
         assertTrue(Workspace.blocked(File(files, "lucent_settings.json").path))
         assertFalse(Workspace.blocked(File(HarnessRuntime.workspacePath(), "notes/lucent.db.bak").path))

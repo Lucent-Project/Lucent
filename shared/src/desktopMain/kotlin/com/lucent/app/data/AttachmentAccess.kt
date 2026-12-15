@@ -48,7 +48,7 @@ actual object AttachmentAccess {
             }
             dest
         } catch (t: Throwable) {
-            try { okio.FileSystem.SYSTEM.delete(dest.toString().toPath()) } catch (e: Exception) {}
+            try { okio.FileSystem.SYSTEM.delete(dest.absolutePath.toPath()) } catch (e: Exception) {}
             null
         }
     }
@@ -57,7 +57,7 @@ actual object AttachmentAccess {
         val file = materialize(context, att) ?: return false
         return try {
             if (!java.awt.Desktop.isDesktopSupported()) return false
-            java.awt.Desktop.getDesktop().open(File(file.toString()))
+            java.awt.Desktop.getDesktop().open(File(file.absolutePath))
             true
         } catch (t: Throwable) {
             false

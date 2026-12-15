@@ -152,13 +152,25 @@ class HarnessImageTest {
         val outside = File(root, "outside/pixel.png")
         outside.parentFile?.mkdirs()
         outside.writeBytes(PNG_ONE_PIXEL)
-        val allowed = read(ctx, outside.path)
+        val confirmRefusal = assertFailsWith<HarnessError> {
+            runBlocking {
+                FileTools.execute(
+                    ctx,
+                    "read_image",
+                    buildJsonObject { put("path", outside.path) }
+                )
+            }
+        }
+        assertTrue(confirmRefusal.blocked, confirmRefusal.message ?: "")
+        assertTrue(confirmRefusal.message.orEmpty().contains("outside"), confirmRefusal.message ?: "")
+        assertTrue(confirmRefusal.message.orEmpty().contains("confirmation"), confirmRefusal.message ?: "")
+        val allowed = read(ctx.copy(outsideApproved = true), outside.path)
         assertTrue(allowed.success, allowed.summary)
         HarnessRuntime.update(HarnessConfig(enabled = true, approvals = mapOf("sensitive" to "deny")))
         val refusal = assertFailsWith<HarnessError> {
             runBlocking {
                 FileTools.execute(
-                    ctx.copy(config = HarnessRuntime.config()),
+                    ctx.copy(config = HarnessRuntime.config(), outsideApproved = true),
                     "read_image",
                     buildJsonObject { put("path", outside.path) }
                 )

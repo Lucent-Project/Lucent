@@ -360,7 +360,7 @@ object DirectoryBrowse {
     fun roots(context: PlatformContext? = null): List<DirectoryEntry> =
         storageRoots(context).map { DirectoryEntry(it.name, it.path) }
 
-    fun home(): String = if (HarnessRuntime.android) {
+    fun home(android: Boolean = HarnessRuntime.android): String = if (android) {
         "/storage/emulated/0"
     } else {
         runCatching { HarnessRuntime.defaultWorkspacePath() }.getOrDefault("")
@@ -405,7 +405,7 @@ object DirectoryBrowse {
             }
             cursor = parent(cursor)
         }
-        val homeDir = normalize(home())
+        val homeDir = normalize(home(android))
         if (homeDir.isNotEmpty() && isListable(homeDir, android = android, storageGranted = storageGranted)) {
             return homeDir
         }

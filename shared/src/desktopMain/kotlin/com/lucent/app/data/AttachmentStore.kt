@@ -57,14 +57,14 @@ actual object AttachmentStore {
 
     actual fun openOutputStream(context: PlatformContext, id: String): PlatformOutputStream? = try {
         val key = DataKeys.attachmentKey(context)
-        val dest = fileFor(context, id).toString().toPath()
+        val dest = fileFor(context, id).absolutePath.toPath()
         PlatformOutputStream(FileCrypto.encryptingSink(okio.FileSystem.SYSTEM.sink(dest), DataKeys.attachmentKey(context)).buffer().outputStream())
     } catch (t: Throwable) {
         null
     }
 
     actual fun openSource(context: PlatformContext, id: String): okio.Source? = try {
-        val file = fileFor(context, id).toString().toPath()
+        val file = fileFor(context, id).absolutePath.toPath()
         when {
             !FileSystem.SYSTEM.exists(file) -> null
             FileCrypto.isEncrypted(FileSystem.SYSTEM, file) ->
@@ -100,22 +100,22 @@ actual object AttachmentStore {
     }
 
     actual fun exists(context: PlatformContext, id: String): Boolean =
-        okio.FileSystem.SYSTEM.exists(fileFor(context, id).toString().toPath())
+        okio.FileSystem.SYSTEM.exists(fileFor(context, id).absolutePath.toPath())
 
     actual fun sizeOf(context: PlatformContext, id: String): Long {
-        val file = fileFor(context, id).toString().toPath()
+        val file = fileFor(context, id).absolutePath.toPath()
         if (!okio.FileSystem.SYSTEM.exists(file)) return 0L
         return if (FileCrypto.isEncrypted(okio.FileSystem.SYSTEM, file.toString().toPath())) FileCrypto.plaintextSizeOf(okio.FileSystem.SYSTEM, file.toString().toPath()) else (okio.FileSystem.SYSTEM.metadataOrNull(file)?.size ?: 0L)
     }
 
     actual fun totalBytes(context: PlatformContext): Long =
         baseDir(context).listFiles()?.sumOf { f ->
-            val jf = f.toString().toPath()
-            if (FileCrypto.isEncrypted(okio.FileSystem.SYSTEM, jf.toString().toPath())) FileCrypto.plaintextSizeOf(okio.FileSystem.SYSTEM, jf.toString().toPath()) else (okio.FileSystem.SYSTEM.metadataOrNull(jf)?.size ?: 0L)
+            val jf = f.absolutePath.toPath()
+            if (FileCrypto.isEncrypted(okio.FileSystem.SYSTEM, jf)) FileCrypto.plaintextSizeOf(okio.FileSystem.SYSTEM, jf) else (okio.FileSystem.SYSTEM.metadataOrNull(jf)?.size ?: 0L)
         } ?: 0L
 
     actual fun encryptExistingFile(context: PlatformContext, id: String): Boolean {
-        val file = fileFor(context, id).toString().toPath()
+        val file = fileFor(context, id).absolutePath.toPath()
         if (!okio.FileSystem.SYSTEM.exists(file)) return false
         if (FileCrypto.isEncrypted(okio.FileSystem.SYSTEM, file.toString().toPath())) return true
         return try {
@@ -138,19 +138,19 @@ actual object AttachmentStore {
     }
 
     actual fun delete(context: PlatformContext, id: String): Boolean {
-        val file = fileFor(context, id).toString().toPath()
+        val file = fileFor(context, id).absolutePath.toPath()
         return !okio.FileSystem.SYSTEM.exists(file) || run { try { okio.FileSystem.SYSTEM.delete(file); true } catch (e: Exception) { false } }
     }
 
     actual fun pruneOrphans(context: PlatformContext, referencedIds: Set<String>) {
         baseDir(context).listFiles()?.forEach { file ->
-            if (file.name !in referencedIds && looksLikeId(file.name)) { try { okio.FileSystem.SYSTEM.delete(file.toString().toPath()) } catch (e: Exception) {} }
+            if (file.name !in referencedIds && looksLikeId(file.name)) { try { okio.FileSystem.SYSTEM.delete(file.absolutePath.toPath()) } catch (e: Exception) {} }
         }
     }
 
     fun importFile(context: PlatformContext, source: File): String? {
         val id = UUID.randomUUID().toString()
-        val dest = fileFor(context, id).toString().toPath()
+        val dest = fileFor(context, id).absolutePath.toPath()
         return try {
             okio.FileSystem.SYSTEM.source(source.toString().toPath()).buffer().inputStream().use { input ->
                 val out = openOutputStream(context, id) ?: run { try { okio.FileSystem.SYSTEM.delete(dest) } catch (e: Exception) {}; return null }

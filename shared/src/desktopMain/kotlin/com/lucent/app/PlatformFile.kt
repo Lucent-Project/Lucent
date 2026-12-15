@@ -38,4 +38,10 @@ actual class PlatformFile {
         get() = file.parentFile?.let { PlatformFile(it.absolutePath) }
 
     actual val absolutePath: String get() = file.absolutePath
+
+    override fun toString(): String = file.path
+
+    override fun equals(other: Any?): Boolean = other is PlatformFile && file == other.file
+
+    override fun hashCode(): Int = file.hashCode()
 }

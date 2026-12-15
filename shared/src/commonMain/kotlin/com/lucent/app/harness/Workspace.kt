@@ -75,6 +75,7 @@ object Workspace {
                 if (matchesPathPrefix(candidate, "$base/keys", ignoreCase)) return true
                 if (matchesPathPrefix(candidate, "$base/lucent_settings.json", ignoreCase)) return true
                 if (matchesPathPrefix(candidate, "$base/datastore", ignoreCase)) return true
+                if (matchesPathPrefix(candidate, "$base/databases", ignoreCase)) return true
                 val dbPrefix = "$base/lucent.db"
                 if (candidate.startsWith(dbPrefix, ignoreCase = ignoreCase)) {
                     val tail = candidate.substring(dbPrefix.length)

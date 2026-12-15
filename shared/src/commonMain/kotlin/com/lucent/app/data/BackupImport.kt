@@ -48,7 +48,7 @@ object BackupImporter {
         importNotebooks(context, db, root, wantNotes, wantTasks)
         val settingsRestored = importSettings(context, settings, root, modules, apiProfileNames)
 
-        AttachmentMigration.pruneOrphans(context)
+        AttachmentMigration.pruneOrphans(context, db)
         db.noteVersionDao.pruneOrphaned()
 
         if (state.importedTasks > 0) {
