@@ -2,6 +2,7 @@ package com.lucent.app.data
 
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.plus
+import kotlinx.datetime.toLocalDateTime
 
 data class SearchQuery(
     val terms: List<String> = emptyList(),

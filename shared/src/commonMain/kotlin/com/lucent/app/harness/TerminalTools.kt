@@ -4,6 +4,7 @@ import com.lucent.app.network.ToolExecResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.*
 import com.lucent.app.harness.terminal.TerminalSessions
 import com.lucent.app.harness.terminal.PtyStartRequest
