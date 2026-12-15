@@ -102,14 +102,14 @@ object PreviewChecker {
         )
     }
 
-    internal fun isPreviewTrack(info: ReleaseInfo): Boolean =
+    fun isPreviewTrack(info: ReleaseInfo): Boolean =
         info.buildId?.startsWith('P') == true || info.tag.startsWith('P')
 
-    internal fun isNewerRelease(candidate: ReleaseInfo, current: ReleaseInfo): Boolean {
+    fun isNewerRelease(candidate: ReleaseInfo, current: ReleaseInfo): Boolean {
         return UpdateChecker.compareBuildIds(candidate.buildId ?: candidate.tag, current.buildId ?: current.tag) > 0
     }
 
-    internal fun selectNewest(infos: List<ReleaseInfo>): ReleaseInfo? {
+    fun selectNewest(infos: List<ReleaseInfo>): ReleaseInfo? {
         var newest: ReleaseInfo? = null
         for (info in infos) {
             if (newest == null || isNewerRelease(info, newest)) newest = info

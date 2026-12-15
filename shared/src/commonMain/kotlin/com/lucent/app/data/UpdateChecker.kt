@@ -80,7 +80,7 @@ object UpdateChecker {
         return false
     }
 
-    internal fun sameVersion(a: String, b: String): Boolean {
+    fun sameVersion(a: String, b: String): Boolean {
         val pa = parseVersion(a)
         val pb = parseVersion(b)
         if (pa == null || pb == null) return a.trim() == b.trim()
