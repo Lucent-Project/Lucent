@@ -398,17 +398,6 @@
     </issue>
 
     <issue
-        id="MissingTranslation"
-        message="&quot;app_name&quot; is not translated in &quot;ko&quot; (Korean), &quot;ja&quot; (Japanese), &quot;zh&quot; (Chinese)"
-        errorLine1="    &lt;string name=&quot;app_name&quot;>𝓛𝓾𝓬𝓮𝓷𝓽&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="4"
-            column="13"/>
-    </issue>
-
-    <issue
         id="ChromeOsAbiSupport"
         message="Missing x86_64 ABI support for ChromeOS"
         errorLine1="            abiFilters += if (project.hasProperty(&quot;cpuOnly&quot;)) listOf(&quot;arm64-v8a&quot;, &quot;armeabi-v7a&quot;)"

@@ -347,8 +347,14 @@ private fun okio.Source.read(b: ByteArray, off: Int, len: Int): Int {
     val buf = okio.Buffer()
     val n = this.read(buf, len.toLong())
     if (n == -1L) return -1
-    buf.read(b, off, n.toInt())
-    return n.toInt()
+    var copied = 0
+    val target = n.toInt()
+    while (copied < target) {
+        val r = buf.read(b, off + copied, target - copied)
+        if (r < 0) break
+        copied += r
+    }
+    return copied
 }
 
 private fun okio.Source.read(b: ByteArray): Int = read(b, 0, b.size)

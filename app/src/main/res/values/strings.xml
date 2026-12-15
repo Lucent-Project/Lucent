@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">𝓛𝓾𝓬𝓮𝓷𝓽</string>
+    <string name="app_name" translatable="false">𝓛𝓾𝓬𝓮𝓷𝓽</string>
 
     <string name="widget_ask">Ask</string>
     <string name="widget_new_note">New note</string>
