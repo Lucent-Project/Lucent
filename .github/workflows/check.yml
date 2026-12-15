@@ -69,6 +69,24 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path rust/Cargo.toml
 
+      - name: Warm up Gradle dependencies
+        run: |
+          set +e
+          for i in 1 2 3; do
+            OUT=$(./gradlew :desktop:compileTestKotlin --no-daemon --console=plain 2>&1)
+            RC=$?
+            printf '%s\n' "$OUT"
+            [ "$RC" -eq 0 ] && exit 0
+            if printf '%s' "$OUT" | grep -qiE "429|Too Many Requests|was not found in any of the following sources|Could not GET"; then
+              [ "$i" -eq 3 ] && exit "$RC"
+              SLEEP=$((i * 25))
+              echo "Transient Gradle resolution error on attempt $i; retrying in ${SLEEP}s..."
+              sleep "$SLEEP"
+            else
+              exit "$RC"
+            fi
+          done
+
       - name: Run the agent harness unit tests
         run: ./gradlew :desktop:test --no-daemon --console=plain --tests 'com.lucent.app.harness.*'
 
@@ -173,6 +191,24 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Warm up Gradle dependencies
+        run: |
+          set +e
+          for i in 1 2 3; do
+            OUT=$(./gradlew :app:compileDebugUnitTestKotlin --no-daemon --console=plain 2>&1)
+            RC=$?
+            printf '%s\n' "$OUT"
+            [ "$RC" -eq 0 ] && exit 0
+            if printf '%s' "$OUT" | grep -qiE "429|Too Many Requests|was not found in any of the following sources|Could not GET"; then
+              [ "$i" -eq 3 ] && exit "$RC"
+              SLEEP=$((i * 25))
+              echo "Transient Gradle resolution error on attempt $i; retrying in ${SLEEP}s..."
+              sleep "$SLEEP"
+            else
+              exit "$RC"
+            fi
+          done
 
       - name: Run Android JVM unit tests (shared and Android logic)
         run: ./gradlew :app:testDebugUnitTest --no-daemon --console=plain

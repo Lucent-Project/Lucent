@@ -10,6 +10,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.json.JSONObject
 
 private class EscalationHost(private val root: File) : HarnessHost {
@@ -47,18 +49,19 @@ class HarnessEscalationTest {
 
     @Test
     fun theEscalationParametersAreReadFromTheCall() {
-        val args = JSONObject()
-            .put("path", "notes/report.txt")
-            .put("sandbox_permissions", "workspace-write")
-            .put("justification", "  the report has to sit beside the other project files  ")
+        val args = buildJsonObject {
+            put("path", "notes/report.txt")
+            put("sandbox_permissions", "workspace-write")
+            put("justification", "  the report has to sit beside the other project files  ")
+        }
         val escalation = assertNotNull(HarnessEscalation.of(args))
         assertEquals("workspace-write", escalation.sandboxPermissions)
         assertEquals("the report has to sit beside the other project files", escalation.justification)
         assertTrue(escalation.usable)
         assertFalse(escalation.fullAccess)
-        val full = assertNotNull(HarnessEscalation.of(JSONObject().put("sandbox_permissions", "danger-full-access")))
+        val full = assertNotNull(HarnessEscalation.of(buildJsonObject { put("sandbox_permissions", "danger-full-access") }))
         assertTrue(full.fullAccess)
-        assertNull(HarnessEscalation.of(JSONObject().put("path", "notes/report.txt")))
+        assertNull(HarnessEscalation.of(buildJsonObject { put("path", "notes/report.txt") }))
     }
 
     @Test

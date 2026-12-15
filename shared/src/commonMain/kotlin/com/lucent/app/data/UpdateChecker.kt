@@ -87,7 +87,7 @@ object UpdateChecker {
         return pa == pb
     }
 
-    internal fun tailVeto(
+    fun tailVeto(
         digitNewer: Boolean,
         channel: String,
         candidateIdentity: String,

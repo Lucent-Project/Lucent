@@ -164,7 +164,7 @@ object TodoFiles {
     }
 }
 
-internal fun todoStatus(raw: String): String = when (raw.trim().lowercase()) {
+fun todoStatus(raw: String): String = when (raw.trim().lowercase()) {
     "active", "running", "doing", "in_progress", "current" -> "active"
     "done", "complete", "completed", "finished" -> "done"
     else -> "pending"

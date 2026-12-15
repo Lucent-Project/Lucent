@@ -9,7 +9,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
-import org.json.JSONObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 private class GoalHost(private val root: File) : HarnessHost {
     override val android: Boolean = false
@@ -38,7 +40,7 @@ class GoalToolsTest {
                 HarnessRuntime.config(),
                 emptySet(),
                 false,
-                File(HarnessRuntime.workspacePath())
+                HarnessRuntime.workspacePath()
             )
             block(ctx)
         } finally {
@@ -51,15 +53,17 @@ class GoalToolsTest {
     }
 
     private fun create(ctx: HarnessCtx, objective: String, limit: Int? = null): GoalState {
-        val args = JSONObject().put("objective", objective)
-        if (limit != null) args.put("max_goal_rounds", limit)
+        val args = buildJsonObject {
+            put("objective", objective)
+            if (limit != null) put("max_goal_rounds", limit)
+        }
         val result = runBlocking { assertNotNull(GoalTools.execute(ctx, "create_goal", args)) as ToolExecResult }
         assertTrue(result.success, result.summary)
         return assertNotNull(GoalStore.current())
     }
 
     private fun createResult(ctx: HarnessCtx, objective: String): ToolExecResult {
-        val args = JSONObject().put("objective", objective)
+        val args = buildJsonObject { put("objective", objective) }
         return runBlocking { assertNotNull(GoalTools.execute(ctx, "create_goal", args)) as ToolExecResult }
     }
 
@@ -70,13 +74,17 @@ class GoalToolsTest {
         revision: Int = goal.revision,
         reason: String? = null
     ): ToolExecResult {
-        val args = JSONObject().put("goal_id", goal.id).put("revision", revision).put("action", action)
-        if (reason != null) args.put("blocked_reason", reason)
+        val args = buildJsonObject {
+            put("goal_id", goal.id)
+            put("revision", revision)
+            put("action", action)
+            if (reason != null) put("blocked_reason", reason)
+        }
         return runBlocking { assertNotNull(GoalTools.execute(ctx, "update_goal", args)) as ToolExecResult }
     }
 
     private fun status(ctx: HarnessCtx): ToolExecResult =
-        runBlocking { assertNotNull(GoalTools.execute(ctx, "get_goal", JSONObject())) as ToolExecResult }
+        runBlocking { assertNotNull(GoalTools.execute(ctx, "get_goal", JsonObject(emptyMap()))) as ToolExecResult }
 
     private fun beginRound(ctx: HarnessCtx): GoalState =
         assertNotNull(GoalStore.beginRound(ctx.context, 42L, automatic = true))
@@ -150,7 +158,11 @@ class GoalToolsTest {
                 GoalTools.execute(
                     ctx,
                     "update_goal",
-                    JSONObject().put("goal_id", "goal-not-this-one").put("revision", 2).put("action", "resume")
+                    buildJsonObject {
+                        put("goal_id", "goal-not-this-one")
+                        put("revision", 2)
+                        put("action", "resume")
+                    }
                 )
             ) as ToolExecResult
         }

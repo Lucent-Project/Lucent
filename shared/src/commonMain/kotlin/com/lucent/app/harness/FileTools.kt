@@ -439,7 +439,7 @@ object FileTools : HarnessGroupTools {
         )
     }
 
-    internal fun imageMime(bytes: ByteArray, length: Int = bytes.size): String? {
+    fun imageMime(bytes: ByteArray, length: Int = bytes.size): String? {
         val size = length.coerceAtMost(bytes.size)
         fun at(index: Int): Int = if (index < size) bytes[index].toInt() and 0xFF else -1
         fun tag(offset: Int, text: String): Boolean =

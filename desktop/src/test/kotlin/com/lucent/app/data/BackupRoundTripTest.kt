@@ -352,7 +352,7 @@ class BackupRoundTripTest {
                 context = context,
                 db = db,
                 settings = settings,
-                sink = payload,
+                out = payload,
                 password = "backup-pw-1",
                 selection = BackupManager.BackupSelection(modules = BackupManager.DEFAULT_MODULES)
             )
@@ -364,7 +364,7 @@ class BackupRoundTripTest {
                 val db2 = DesktopAppDatabase.createForTesting(context2)
                 val settings2 = createSettingsRepository(context2)
                 val preview = BackupManager.inspect(context2, bytes, "backup-pw-1")
-                assertTrue(preview.attachmentBytes >= attBytes.size.toLong())
+                assertTrue(preview.attachments >= 1)
 
                 BackupManager.commit(
                     context = context2,

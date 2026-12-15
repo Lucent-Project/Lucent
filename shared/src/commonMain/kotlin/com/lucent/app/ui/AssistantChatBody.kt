@@ -1727,13 +1727,13 @@ private fun SelectableMessageContent(
     }
 }
 
-internal data class ChatBubbleWidths(
+data class ChatBubbleWidths(
     val assistantMinDp: Float,
     val assistantMaxDp: Float,
     val userMaxDp: Float
 )
 
-internal fun computeChatBubbleWidths(availableWidthDp: Float): ChatBubbleWidths {
+fun computeChatBubbleWidths(availableWidthDp: Float): ChatBubbleWidths {
     val safeAvailable = availableWidthDp.coerceAtLeast(120f)
     val rawAssistantMax = when {
         safeAvailable < 480f -> safeAvailable * 0.94f

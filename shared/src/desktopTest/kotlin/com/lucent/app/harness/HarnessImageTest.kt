@@ -11,7 +11,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
-import org.json.JSONObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 private class ImageHost(private val root: File) : HarnessHost {
     override val android: Boolean = false
@@ -51,8 +52,10 @@ class HarnessImageTest {
     }
 
     private fun read(ctx: HarnessCtx, path: String, maxBytes: Long? = null): ToolExecResult {
-        val args = JSONObject().put("path", path)
-        if (maxBytes != null) args.put("max_bytes", maxBytes)
+        val args = buildJsonObject {
+            put("path", path)
+            if (maxBytes != null) put("max_bytes", maxBytes)
+        }
         return runBlocking { assertNotNull(FileTools.execute(ctx, "read_image", args)) }
     }
 
@@ -157,7 +160,7 @@ class HarnessImageTest {
                 FileTools.execute(
                     ctx.copy(config = HarnessRuntime.config()),
                     "read_image",
-                    JSONObject().put("path", outside.path)
+                    buildJsonObject { put("path", outside.path) }
                 )
             }
         }

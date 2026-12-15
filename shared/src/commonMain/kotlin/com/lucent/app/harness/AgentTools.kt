@@ -37,7 +37,7 @@ class SubAgent internal constructor(
         synchronized(inboxLock) { instructionQueue.addLast(clean) }
     }
 
-    internal fun drainInbox(): List<String> = synchronized(inboxLock) {
+    fun drainInbox(): List<String> = synchronized(inboxLock) {
         if (instructionQueue.isEmpty()) return emptyList()
         val out = instructionQueue.toList()
         instructionQueue.clear()

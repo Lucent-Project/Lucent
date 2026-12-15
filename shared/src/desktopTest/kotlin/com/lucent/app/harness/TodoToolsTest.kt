@@ -7,8 +7,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 private class TodoHost(private val root: File) : HarnessHost {
     override val android: Boolean = false
@@ -37,7 +41,7 @@ class TodoToolsTest {
                 HarnessRuntime.config(),
                 emptySet(),
                 false,
-                File(HarnessRuntime.workspacePath())
+                HarnessRuntime.workspacePath()
             )
             block(ctx)
         } finally {
@@ -74,28 +78,34 @@ class TodoToolsTest {
 
     @Test
     fun todoWriteReplacesTheWholeListAndTodoReadHandsItBack() = sandbox { ctx ->
-        val first = JSONObject().put(
-            "todos",
-            JSONArray().put(JSONObject().put("title", "draft the release notes").put("status", "active"))
-                .put("check the build")
-        )
+        val first = buildJsonObject {
+            putJsonArray("todos") {
+                addJsonObject {
+                    put("title", "draft the release notes")
+                    put("status", "active")
+                }
+                add("check the build")
+            }
+        }
         val written = runBlocking { assertNotNull(TodoTools.execute(ctx, "todo_write", first)) as ToolExecResult }
         assertTrue(written.summary.contains("draft the release notes"), written.summary)
         assertTrue(written.summary.contains("check the build"), written.summary)
         assertEquals(2, TodoBoard.todos().size)
 
-        val replacement = JSONObject().put("todos", JSONArray().put("only this one"))
+        val replacement = buildJsonObject {
+            putJsonArray("todos") { add("only this one") }
+        }
         val second = runBlocking { assertNotNull(TodoTools.execute(ctx, "todo_write", replacement)) as ToolExecResult }
         assertTrue(second.summary.contains("only this one"), second.summary)
         assertEquals(listOf("only this one"), TodoBoard.todos().map { it.title })
 
-        val read = runBlocking { assertNotNull(TodoTools.execute(ctx, "todo_read", JSONObject())) as ToolExecResult }
+        val read = runBlocking { assertNotNull(TodoTools.execute(ctx, "todo_read", JsonObject(emptyMap()))) as ToolExecResult }
         assertTrue(read.summary.contains("only this one"), read.summary)
     }
 
     @Test
     fun anEmptyTodoListIsRefusedRatherThanStored() = sandbox { ctx ->
-        val empty = JSONObject().put("todos", JSONArray())
+        val empty = buildJsonObject { putJsonArray("todos") {} }
         val result = runBlocking { assertNotNull(TodoTools.execute(ctx, "todo_write", empty)) as ToolExecResult }
         assertTrue(!result.success, result.summary)
         assertTrue(TodoBoard.todos().isEmpty())
